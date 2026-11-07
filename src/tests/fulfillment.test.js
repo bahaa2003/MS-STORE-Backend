@@ -144,6 +144,30 @@ describe('[2] executeOrder -- provider cases', () => {
         expect(updated.refunded).toBe(false);
     });
 
+    it.each([
+        ['brand-one-card', true],
+        ['canonical-b2b', false],
+        ['coin-recharge', true],
+    ])('%s preserves its placement reference convention', async (providerCode, usesOrderId) => {
+        const order = await makeOrderDoc(customer._id, { providerCode });
+        const provider = makeMockProvider({
+            placeOrder: jest.fn().mockResolvedValue({
+                success: true, providerOrderId: 9010, providerStatus: 'Completed', rawResponse: {},
+            }),
+        });
+        const balanceBefore = (await User.findById(customer._id)).walletBalance;
+
+        await executeOrder(order._id, provider);
+
+        expect(provider.placeOrder).toHaveBeenCalledTimes(1);
+        expect(provider.placeOrder).toHaveBeenCalledWith(expect.objectContaining({
+            referenceId: usesOrderId ? String(order._id) : String(order.orderNumber),
+        }));
+        expect((await Order.findById(order._id)).refunded).toBe(false);
+        expect((await User.findById(customer._id)).walletBalance).toBe(balanceBefore);
+        expect(await WalletTransaction.countDocuments({ userId: customer._id, type: 'REFUND' })).toBe(0);
+    });
+
     it('Case B: success=true + Pending -> stays PROCESSING, providerOrderId saved', async () => {
         const order = await makeOrderDoc(customer._id);
 
@@ -474,6 +498,43 @@ describe('[5] pollProcessingOrders -- cron batch', () => {
         ({ customer } = await createCustomerWithGroup({ walletBalance: 5000 }, { percentage: 0 }));
     });
 
+    it.each([
+        ['brand-one-card', true],
+        ['canonical-b2b', false],
+    ])('%s recovers uncertain placement using its original reference without placing again', async (providerCode, usesOrderId) => {
+        const { Provider } = require('../modules/providers/provider.model');
+        const { registerAdapter } = require('../modules/providers/adapters/adapter.factory');
+        const order = await makeOrderDoc(customer._id, {
+            providerCode, providerOrderId: null, providerStatus: 'PLACEMENT_UNCERTAIN',
+        });
+        const adapter = makeMockProvider();
+        adapter.checkOrderByReference = jest.fn().mockResolvedValue({ found: false });
+        const balanceBefore = (await User.findById(customer._id)).walletBalance;
+        // Exercise the production grouping path with local provider/adapter doubles.
+        registerAdapter('test-reference-recovery', class { constructor() { return adapter; } });
+        const providerSpy = jest.spyOn(Provider, 'findOne').mockResolvedValue({
+            slug: providerCode, adapterType: 'test-reference-recovery',
+        });
+        try {
+            const stats = await pollProcessingOrders();
+
+            expect(stats.errors).toEqual([]);
+            expect(stats.pending).toBe(1);
+            expect(adapter.checkOrderByReference).toHaveBeenCalledTimes(1);
+            expect(adapter.checkOrderByReference).toHaveBeenCalledWith(usesOrderId ? String(order._id) : order.orderNumber);
+            expect(adapter.placeOrder).not.toHaveBeenCalled();
+            expect(adapter.checkOrdersBatch).not.toHaveBeenCalled();
+            const updated = await Order.findById(order._id);
+            expect(updated.status).toBe(ORDER_STATUS.PROCESSING);
+            expect(updated.retryCount).toBe(1);
+            expect(updated.refunded).toBe(false);
+            expect((await User.findById(customer._id)).walletBalance).toBe(balanceBefore);
+            expect(await WalletTransaction.countDocuments({ userId: customer._id, type: 'REFUND' })).toBe(0);
+        } finally {
+            providerSpy.mockRestore();
+        }
+    });
+
     it('processes all PROCESSING orders and returns correct stats', async () => {
         // Unique idempotencyKeys avoid the sparse-null-index collision when
         // creating multiple orders directly for the same userId
@@ -567,10 +628,29 @@ describe('[5] pollProcessingOrders -- cron batch', () => {
 describe('[6] createOrder -- AUTOMATIC executionType', () => {
     let customer;
     let autoProduct;
+    let fulfillmentTasks;
+    let executionSpy;
 
     beforeEach(async () => {
+        fulfillmentTasks = [];
+        executionSpy = jest.spyOn(require('../modules/orders/orderFulfillment.service'), 'executeOrder')
+            .mockImplementation((...args) => {
+                const task = executeOrder(...args);
+                fulfillmentTasks.push(task);
+                return task;
+            });
         ({ customer } = await createCustomerWithGroup({ walletBalance: 1000, creditLimit: 0 }, { percentage: 0 }));
         autoProduct = await createProduct({ executionType: ORDER_EXECUTION_TYPES.AUTOMATIC, basePrice: 50 });
+    });
+
+    afterEach(async () => {
+        // createOrder starts fulfillment in the background. Finish it before
+        // the next test clears fixtures or the suite disconnects MongoDB.
+        try {
+            await Promise.all(fulfillmentTasks);
+        } finally {
+            executionSpy.mockRestore();
+        }
     });
 
     it('AUTOMATIC product with provider injected -> order status is PROCESSING', async () => {
@@ -672,7 +752,7 @@ describe('[6] createOrder -- AUTOMATIC executionType', () => {
         // Wallet debited only once
         const freshCustomer = await User.findById(customer._id);
         expect(freshCustomer.walletBalance).toBe(950);
-        await new Promise((resolve) => setImmediate(resolve));
+        await Promise.all(fulfillmentTasks);
         expect(provider.placeOrder).toHaveBeenCalledTimes(1);
     });
 });

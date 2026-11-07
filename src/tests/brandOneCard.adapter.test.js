@@ -18,8 +18,8 @@ beforeEach(() => {
     adapter = new BrandOneCardAdapter(provider);
 });
 const reply = (data) => ({ data });
-const order = (status = 'accept') => ({ order_id: '482913', order_uuid: 'MS-123', status, replay_api: ['Done'] });
-const placement = { externalProductId: '365', quantity: 2, referenceId: 'MS-123', playerId: '5123456789' };
+const order = (status = 'accept') => ({ order_id: '482913', order_uuid: 'MS-12345678', status, replay_api: ['Done'] });
+const placement = { externalProductId: '365', quantity: 2, referenceId: 'MS-12345678', playerId: '5123456789' };
 
 test('configures token header, base URL and timeout', () => {
     expect(axios.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -80,14 +80,14 @@ test('passes dynamic customer fields, protects reserved query fields and reuses 
     const second = new BrandOneCardAdapter(provider, { httpClient: http });
     await second.placeOrder(placement);
     expect(http.get).toHaveBeenNthCalledWith(1, '/client/api/newOrder/365/params', {
-        params: { playerId: '5123456789', serverId: 'EU', qty: 2, order_uuid: 'MS-123' },
+        params: { playerId: '5123456789', serverId: 'EU', qty: 2, order_uuid: 'MS-12345678' },
     });
-    expect(http.get.mock.calls[1][1].params.order_uuid).toBe('MS-123');
+    expect(http.get.mock.calls[1][1].params.order_uuid).toBe('MS-12345678');
 });
 test('allows products without playerId and nested customer parameters', async () => {
     http.get.mockResolvedValue(reply({ status: 'OK', data: order() }));
     await adapter.placeOrder({ ...placement, params: { email: 'buyer@example.com', qty: 999 } });
-    expect(http.get.mock.calls[0][1].params).toEqual({ email: 'buyer@example.com', qty: 2, order_uuid: 'MS-123' });
+    expect(http.get.mock.calls[0][1].params).toEqual({ email: 'buyer@example.com', qty: 2, order_uuid: 'MS-12345678' });
 });
 test.each([100, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 120, 121, 122, 123, 500])('treats explicit API error %s as an uncharged rejection', async (code) => {
     http.get.mockResolvedValue(reply({ status: 'ERROR', code, msg: 'Rejected' }));
@@ -98,11 +98,30 @@ test.each([{}, { ...placement, referenceId: '' }, { ...placement, quantity: 0 },
     expect(await adapter.placeOrder(params)).toMatchObject({ success: false, providerStatus: 'Cancelled' });
     expect(http.get).not.toHaveBeenCalled();
 });
+
+test.each(['A'.repeat(7), 'A'.repeat(101), 'MS-1234!', 'MS 123456', ' MS-12345678', 'MS-12345678\n'])('rejects invalid order_uuid %j before any HTTP request', async (referenceId) => {
+    expect(await adapter.placeOrder({ ...placement, referenceId })).toMatchObject({
+        success: false, definitePreSendFailure: true, providerOrderId: null,
+        providerStatus: 'Cancelled', rawResponse: { validation: 'invalid_order_uuid' },
+    });
+    expect(http.get).not.toHaveBeenCalled();
+    await expect(adapter.checkOrderByReference(referenceId)).rejects.toThrow(/order_uuid/);
+    expect(http.get).not.toHaveBeenCalled();
+});
+
+test.each(['Ab_12-xy', 'A'.repeat(100), '507f1f77bcf86cd799439011'])('sends valid reference %s exactly as order_uuid', async (referenceId) => {
+    http.get.mockResolvedValue(reply({ status: 'OK', data: { ...order(), order_uuid: referenceId } }));
+    expect(await adapter.placeOrder({ ...placement, referenceId })).toMatchObject({ success: true });
+    expect(http.get).toHaveBeenCalledTimes(1);
+    expect(http.get).toHaveBeenCalledWith('/client/api/newOrder/365/params', {
+        params: { playerId: placement.playerId, qty: placement.quantity, order_uuid: referenceId },
+    });
+});
 test('recovers a timed out placement by the same reference', async () => {
     http.get.mockRejectedValueOnce(new Error('timeout'))
         .mockResolvedValueOnce(reply({ status: 'OK', data: [order()] }));
     expect(await adapter.placeOrder(placement)).toMatchObject({ success: true, providerOrderId: '482913', providerStatus: 'Completed' });
-    expect(http.get).toHaveBeenLastCalledWith('/client/api/check', { params: { uuid: 1, orders: '["MS-123"]' } });
+    expect(http.get).toHaveBeenLastCalledWith('/client/api/check', { params: { uuid: 1, orders: '["MS-12345678"]' } });
 });
 test.each([reply({ status: 'OK', data: [] }), reply({ status: 'ERROR', code: 123, msg: 'IP not allowed' })])('keeps unresolved placements pending for later reference recovery', async (recovery) => {
     http.get.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(recovery);

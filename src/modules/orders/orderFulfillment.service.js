@@ -43,6 +43,7 @@ const XENA_RECHARGE_ID_MISSING = 'XENA_RECHARGE_ID_MISSING';
 
 const isXenaOrder = (order) => String(order?.providerCode || '').toLowerCase() === XENA_PROVIDER_SLUG;
 const isCoinRechargeOrder = (order) => String(order?.providerCode || '').toLowerCase() === COIN_RECHARGE_PROVIDER_SLUG;
+const isBrandOneCardOrder = (order) => order?.providerCode === 'brand-one-card';
 
 const logXenaMissingRechargeId = (order, extra = {}) => {
     console.warn('[XenaRechargeIdMissing]', {
@@ -401,9 +402,10 @@ const executeOrder = async (orderId, provider = null, auditContext = null) => {
             externalProductId: externalProductId ?? String(order.productId._id),
             quantity: order.quantity,
             orderId: String(order._id),
-            // Stable public reference for providers that support safe lookup.
+            // Brand One Card and Coin Recharge use the persistent order ID;
+            // preserve the public reference convention for other providers.
             // Coin Recharge remains protected by its explicit manual path below.
-            referenceId: isCoinRechargeOrder(order) ? String(order._id) : String(order.orderNumber || order._id),
+            referenceId: (isCoinRechargeOrder(order) || isBrandOneCardOrder(order)) ? String(order._id) : String(order.orderNumber || order._id),
             clientReference: `order-${order.orderNumber || order._id}`,
             providerIdempotencyKey: `xena-order-${order._id}`,
             ...mappedCustomerFields,   // ← spread translated customer fields onto params
@@ -1265,13 +1267,13 @@ const pollProcessingOrders = async (providerOverride = null) => {
 
             const adapter = getProviderAdapter(providerDoc, { strict: true });
             // A Canonical upstream can acknowledge an order after a placement
-            // timeout. Recover by Ms-Store's stable orderNumber; never apply
-            // this generic recovery to non-idempotent Coin Recharge.
+            // timeout. Recover by orderNumber, or _id for Brand One Card;
+            // never apply generic recovery to non-idempotent Coin Recharge.
             const unresolved = orders.filter((order) => order.providerStatus === 'PLACEMENT_UNCERTAIN' && !order.providerOrderId && !isCoinRechargeOrder(order));
             for (const order of unresolved) {
                 if (typeof adapter.checkOrderByReference !== 'function') { stats.pending++; continue; }
                 try {
-                    const recovered = await adapter.checkOrderByReference(order.orderNumber);
+                    const recovered = await adapter.checkOrderByReference(isBrandOneCardOrder(order) ? String(order._id) : order.orderNumber);
                     if (recovered?.found && recovered.providerOrderId) {
                         await Order.findByIdAndUpdate(order._id, { $set: { providerOrderId: recovered.providerOrderId, providerStatus: recovered.providerStatus, providerRawResponse: recovered.rawResponse, providerOutcome: 'processing', lastCheckedAt: new Date() } });
                         order.providerOrderId = recovered.providerOrderId;

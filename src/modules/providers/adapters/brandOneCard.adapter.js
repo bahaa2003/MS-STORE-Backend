@@ -4,6 +4,8 @@ const axios = require('axios');
 const { BaseProviderAdapter } = require('./base.adapter');
 
 const API = '/client/api';
+const isValidOrderUuid = (reference) => reference.length >= 8 && reference.length <= 100
+    && !/[^A-Za-z0-9_-]/.test(reference);
 // Fulfillment passes mapped customer fields alongside its internal arguments.
 const INTERNAL_FIELDS = new Set([
     'productId', 'externalProductId', 'providerProductId', 'quantity', 'amount',
@@ -118,7 +120,9 @@ class BrandOneCardAdapter extends BaseProviderAdapter {
     }
 
     async checkOrderByReference(referenceId) {
-        if (!referenceId) throw new Error('[BrandOneCard] referenceId is required');
+        if (!isValidOrderUuid(String(referenceId ?? ''))) {
+            throw new Error('[BrandOneCard] order_uuid must be 8-100 characters using only letters, digits, underscore or hyphen');
+        }
         const rows = await this._check([String(referenceId)], true);
         const row = rows.find((item) => String(item.order_uuid) === String(referenceId));
         return row ? { found: true, ...this._orderResult(row) } : { found: false };
@@ -140,7 +144,15 @@ class BrandOneCardAdapter extends BaseProviderAdapter {
         const productId = String(params.productId ?? params.externalProductId ?? params.providerProductId ?? '');
         // Use the persistent platform reference, including across adapter instances.
         // The provider recommends UUIDv4 but accepts a unique reference string.
-        const referenceId = String(params.referenceId ?? params.order_uuid ?? params.orderUuid ?? params.orderId ?? '').trim();
+        const referenceId = String(params.referenceId ?? params.order_uuid ?? params.orderUuid ?? params.orderId ?? '');
+        if (!isValidOrderUuid(referenceId)) {
+            return {
+                success: false, definitePreSendFailure: true,
+                providerOrderId: null, providerStatus: 'Cancelled',
+                errorMessage: 'BrandOneCard order_uuid must be 8-100 characters using only letters, digits, underscore or hyphen',
+                rawResponse: { validation: 'invalid_order_uuid' },
+            };
+        }
         const quantity = Number(params.quantity ?? params.amount ?? 1);
         if (!/^\d+$/.test(productId) || Number(productId) < 1 || !referenceId
             || !Number.isSafeInteger(quantity) || quantity < 1) {
