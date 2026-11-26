@@ -181,4 +181,6 @@ router.post('/2fa/disable', authLimiter, authenticate, disable2FAValidation, val
  */
 router.post('/verify-2fa', authLimiter, verify2FAValidation, validate, authController.verify2FA);
 
+router.post('/2fa/disable-google/request', authLimiter, authenticate, require('../../shared/utils/googleMfaDisable').request);
+router.post('/2fa/disable-google/confirm', authLimiter, authenticate, require('../../shared/utils/googleMfaDisable').confirm);
 module.exports = router;
