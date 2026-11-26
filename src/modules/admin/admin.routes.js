@@ -196,22 +196,22 @@ router.patch('/users/:id/permissions', adminOnly, validateBody(schemas.updateUse
 // ═══════════════════════════════════════════════════════════════════════════════
 
 router.get('/providers', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.listProviders);
-router.post('/providers', requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.createProvider), providersCtrl.createProvider);
+router.post('/providers', adminOnly, requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.createProvider), providersCtrl.createProvider);
 // sub-resource actions BEFORE /:id to avoid param collision
 router.get('/providers/:id/balance', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.getProviderBalance);
 router.get('/providers/:id/products', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.getProviderLiveProducts);
 router.post('/providers/:id/test-connection', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.testProviderConnection);
-router.post('/providers/:id/xena/challenge', requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.xenaChallenge), providersCtrl.challengeXenaConnection);
-router.post('/providers/:id/xena/verify', requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.xenaVerify), providersCtrl.verifyXenaConnection);
+router.post('/providers/:id/xena/challenge', adminOnly, requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.xenaChallenge), providersCtrl.challengeXenaConnection);
+router.post('/providers/:id/xena/verify', adminOnly, requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.xenaVerify), providersCtrl.verifyXenaConnection);
 router.get('/providers/:id/xena/connection', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.getXenaConnection);
-router.patch('/providers/:id/xena/product-config', requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.xenaProductConfig), providersCtrl.updateXenaProductConfig);
-router.patch('/providers/:id/coin-recharge/product-config', requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.coinRechargeProductConfig), providersCtrl.updateCoinRechargeProductConfig);
+router.patch('/providers/:id/xena/product-config', adminOnly, requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.xenaProductConfig), providersCtrl.updateXenaProductConfig);
+router.patch('/providers/:id/coin-recharge/product-config', adminOnly, requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.coinRechargeProductConfig), providersCtrl.updateCoinRechargeProductConfig);
 router.get('/providers/:id/coin-recharge/history', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.getCoinRechargeHistory);
 router.get('/providers/:id/check-order', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.checkProviderOrder);
 router.get('/providers/:providerId/products/:externalProductId/price', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.getProductPrice);
-router.patch('/providers/:id/toggle', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.toggleProvider);
+router.patch('/providers/:id/toggle', adminOnly, requirePermission('MANAGE_SUPPLIERS'), providersCtrl.toggleProvider);
 router.get('/providers/:id', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.getProviderById);
-router.patch('/providers/:id', requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.updateProvider), providersCtrl.updateProvider);
+router.patch('/providers/:id', adminOnly, requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.updateProvider), providersCtrl.updateProvider);
 router.delete('/providers/:id', adminOnly, requirePermission('MANAGE_SUPPLIERS'), providersCtrl.deleteProvider);
 
 // ═══════════════════════════════════════════════════════════════════════════════

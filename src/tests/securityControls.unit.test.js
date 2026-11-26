@@ -90,7 +90,7 @@ test('keyring rotates with old decryption key retained',()=>{
     process.env.PROVIDER_CREDENTIAL_KEY_ID='current';process.env.PROVIDER_CREDENTIAL_KEYS=previous;
 });
 test('missing independent key fails despite JWT presence',()=>{const previous=process.env.PROVIDER_CREDENTIAL_KEYS;delete process.env.PROVIDER_CREDENTIAL_KEYS;expect(()=>encryption.keyring()).toThrow();process.env.PROVIDER_CREDENTIAL_KEYS=previous;});
-test('valid scoped MFA session accepted with 15 minute expiry',()=>{const decoded=tokens.verify(tokens.sign(user, 'access', { mfaVerified: true }));expect(decoded.exp-decoded.iat).toBe(900);expect(()=>tokens.validateUser(decoded,user)).not.toThrow();});
+test('valid scoped MFA session accepted with one day expiry',()=>{const decoded=tokens.verify(tokens.sign(user, 'access', { mfaVerified: true }));expect(decoded.exp-decoded.iat).toBe(86400);expect(()=>tokens.validateUser(decoded,user)).not.toThrow();});
 test.each(['2fa-pending','refresh','oauth-state','other'])('token purpose %s cannot reach business endpoints',purpose=>expect(()=>tokens.verify(tokens.sign(user,purpose))).toThrow());
 test.each([{audience:'other'},{issuer:'other'},{expiresIn:-1},{algorithm:'HS384'}])('rejects invalid token scope %j',override=>{const token=jwt.sign({id:user._id,purpose:'access',sv:4,auth_time:Date.now()/1000},process.env.JWT_SECRET,{algorithm:'HS256',audience:'ms-store-api',issuer:'ms-store',expiresIn:'15m',...override});expect(()=>tokens.verify(token)).toThrow();});
 test.each([{sessionVersion:5},{status:'REJECTED'},{deletedAt:new Date()}])('revoked or inactive users rejected %j',override=>expect(()=>tokens.validateUser(tokens.verify(tokens.sign(user, 'access', { mfaVerified: true })),{...user,...override})).toThrow());

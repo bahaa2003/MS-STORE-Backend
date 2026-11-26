@@ -636,7 +636,7 @@ PORT=3000
 MONGO_URI=mongodb://localhost:27017/digital_products_platform
 
 JWT_SECRET=
-JWT_EXPIRES_IN=15m
+JWT_EXPIRES_IN=1d
 BCRYPT_ROUNDS=12
 
 # ── Provider credentials ──────────────────────────────────

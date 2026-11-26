@@ -69,7 +69,7 @@ const providerSchema = new mongoose.Schema(
 
         /**
          * Primary API token / key for this provider.
-         * Stored in plain text — use env vars for production secrets.
+         * Encrypted at rest by the provider credential keyring.
          * Aliased as apiKey for backward compatibility with existing code.
          */
         apiToken: {

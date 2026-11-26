@@ -11,7 +11,7 @@ const sign = (user, purpose = 'access', proof = {}) => {
     id: String(user._id), role: user.role, purpose, sv: String(user.sessionVersion || '0'),
     auth_time: Math.floor(Date.now() / 1000), mfa: purpose === 'access' && requiresMfa(user),
 }, config.jwt.secret, { algorithm: 'HS256', issuer: options.issuer, audience: options.audience,
-    jwtid: crypto.randomUUID(), expiresIn: purpose === 'access' ? '15m' : '5m' });
+    jwtid: crypto.randomUUID(), expiresIn: purpose === 'access' ? config.jwt.expiresIn : '5m' });
 };
 const verify = (token, purpose = 'access') => {
     const payload = jwt.verify(token, config.jwt.secret, options);
