@@ -7,9 +7,10 @@ const connectDB = async () => {
     const conn = await mongoose.connect(process.env.MONGO_URI, {
       // Modern Mongoose doesn't need deprecated options
     });
-    console.log(`✅ MongoDB Connected: ${conn.connection.host}`);
+    if (process.env.NODE_ENV === 'production' && !['ReplicaSetWithPrimary', 'Sharded'].includes(conn.connection.client.topology.description.type)) throw new Error('Replica-set transactions are required in production.');
+    console.log('MongoDB connected.');
   } catch (error) {
-    console.error(`❌ MongoDB Connection Error: ${error.message}`);
+    console.error('MongoDB connection failed.', { name: error.name });
     process.exit(1);
   }
 };

@@ -159,9 +159,8 @@ const createClient = () => {
         }),
         puppeteer: {
             headless: true,
+            ...(process.env.WHATSAPP_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.WHATSAPP_CHROMIUM_EXECUTABLE_PATH } : {}),
             args: [
-                '--no-sandbox',
-                '--disable-setuid-sandbox',
                 '--disable-dev-shm-usage',
                 '--disable-gpu',
                 '--disable-extensions',

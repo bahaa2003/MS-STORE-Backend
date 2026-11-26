@@ -21,6 +21,7 @@
 
 const mongoose = require('mongoose');
 const crypto = require('crypto');
+const { reserveDispatch } = require('../../shared/security/supplierVelocity');
 const { Order, ORDER_STATUS, MAX_RETRY_COUNT, ORDER_EXECUTION_TYPES } = require('../orders/order.model');
 const { getExternalProductId } = require('../products/product.service');
 const { refundWalletAtomic } = require('../wallet/wallet.service');
@@ -139,25 +140,28 @@ const reconcileXenaMissingProviderOrderIds = async (orders, stats) => {
  * @returns {Promise<boolean>} true if refund was applied, false if already refunded
  */
 const refundFailedOrder = async (order) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
+    const session = await mongoose.startSession();
+    const persisted = await Order.findById(order._id);
+    if (persisted?.providerOutcome === 'uncertain' || (persisted?.providerDispatchStartedAt && persisted.status !== ORDER_STATUS.FAILED)) {
+        await session.endSession();
+        throw new (require('../../shared/errors/AppError').BusinessRuleError)('Supplier outcome requires reconciliation before refund.', 'RECONCILIATION_REQUIRED');
+    }
+    session.startTransaction({ readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });
+    try {
     // Compare-and-swap: only proceeds when refunded===false
     const swapped = await Order.findOneAndUpdate(
         { _id: order._id, refunded: false },
         { $set: { refunded: true, refundedAt: new Date() } },
-        { new: true }
+        { new: true, session }
     );
 
     if (!swapped) {
-        // Already refunded by a concurrent call
+        await session.abortTransaction();
         return false;
     }
 
-    // Execute the wallet refund inside its own session
-    const session = await mongoose.startSession();
-    try {
-        session.startTransaction({
-            readConcern: { level: 'snapshot' },
-            writeConcern: { w: 'majority' },
-        });
+
 
         // ── Use the EXACT amounts originally deducted ────────────────────
         // NEVER do a live currency conversion. Exchange rates fluctuate.
@@ -177,7 +181,7 @@ const refundFailedOrder = async (order) => {
 
         if (totalRefund <= 0) {
             // Nothing to refund — undo the CAS flag and bail
-            await Order.findByIdAndUpdate(order._id, { $set: { refunded: false, refundedAt: null } });
+            await session.abortTransaction();
             console.error(`[Fulfillment] refundFailedOrder: order ${order._id} has 0 refundable amount (walletDeducted=${order.walletDeducted}, chargedAmount=${order.chargedAmount})`);
             return false;
         }
@@ -191,6 +195,8 @@ const refundFailedOrder = async (order) => {
             session,
         });
 
+        await require('../../shared/security/securityEvent').write('ORDER_REFUNDED', 'SUCCESS', { orderId: String(order._id), userId: String(order.userId), totalRefund }, session);
+        require('../../shared/security/emergency').assertExecutionAllowed();
         await session.commitTransaction();
 
         // Audit — fire-and-forget, after commit
@@ -233,8 +239,7 @@ const refundFailedOrder = async (order) => {
 
     } catch (err) {
         if (session.inTransaction()) await session.abortTransaction();
-        // Undo the refunded=true flag so the next retry can attempt again
-        await Order.findByIdAndUpdate(order._id, { $set: { refunded: false, refundedAt: null } });
+        // Marker and wallet change both rolled back by the transaction.
         throw err;
     } finally {
         try { session.endSession(); } catch (_) { /* already ended */ }
@@ -270,6 +275,7 @@ const { Product } = require('../products/product.model');
  * @returns {Promise<{ order: Order, placed: boolean, refunded: boolean }>}
  */
 const executeOrder = async (orderId, provider = null, auditContext = null) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     // Kept outside the crash guard: once a non-idempotent sale call begins,
     // any later local failure must never trigger an automatic refund.
     let nonIdempotentSaleAttempted = false;
@@ -286,6 +292,8 @@ const executeOrder = async (orderId, provider = null, auditContext = null) => {
         return { order: null, placed: false, refunded: false };
     }
     nonIdempotentOrder = order;
+    // A persisted dispatch fence survives worker death and lease expiry.
+    if (order.providerDispatchStartedAt) return { order, placed: false, refunded: false, reconciliationRequired: true };
 
     // Guard: only attempt execution once
     if (order.status !== ORDER_STATUS.PROCESSING) {
@@ -396,8 +404,24 @@ const executeOrder = async (orderId, provider = null, auditContext = null) => {
     // ── Call the provider ──────────────────────────────────────────────────────
     console.log(`[Fulfillment] Placing order ${orderId} with provider…`);
 
+    // Reserve the rolling hourly budget and persist the dispatch fence in one
+    // transaction. Limit/config/storage failures must never reach the supplier.
+    let fenced;
+    try {
+        fenced = await reserveDispatch(order, lockOwner, (isCoinRechargeOrder(order) || isBrandOneCardOrder(order)) ? String(order._id) : String(order.orderNumber || order._id));
+    } catch (error) {
+        await Order.updateOne({ _id: orderId, fulfillmentLockOwner: lockOwner, providerDispatchStartedAt: null }, { $set: {
+            status: ORDER_STATUS.MANUAL_REVIEW, providerErrorCode: error.code || 'SUPPLIER_LIMIT_UNAVAILABLE',
+            fulfillmentLockUntil: null, fulfillmentLockOwner: null,
+        } });
+        return { order: await Order.findById(orderId), placed: false, refunded: false, manualReview: true };
+    }
+    if (!fenced) return { order: await Order.findById(orderId), placed: false, refunded: false, reconciliationRequired: true };
     let result;
     try {
+        require('../../shared/security/emergency').assertExecutionAllowed();
+        nonIdempotentSaleAttempted = true;
+        require('../../shared/security/emergency').assertExecutionAllowed();
         result = await resolvedProvider.placeOrder({
             externalProductId: externalProductId ?? String(order.productId._id),
             quantity: order.quantity,
@@ -411,59 +435,8 @@ const executeOrder = async (orderId, provider = null, auditContext = null) => {
             ...mappedCustomerFields,   // ← spread translated customer fields onto params
         });
     } catch (err) {
-        if (isCoinRechargeOrder(order)) {
-            // An unexpected adapter throw occurs after invocation.  The
-            // supplier may have received the non-idempotent sale, so never
-            // pass it through the generic refund classifier.
-            nonIdempotentSaleAttempted = true;
-            result = {
-                success: false,
-                requiresManualReview: true,
-                outcomeUncertain: true,
-                providerStatus: 'Unknown',
-                providerOrderId: null,
-                errorCode: err?.code || 'COIN_RECHARGE_PLACE_ORDER_THROWN',
-                errorMessage: 'Coin recharge sale result is indeterminate.',
-                rawResponse: { errorCode: err?.code || 'COIN_RECHARGE_PLACE_ORDER_THROWN' },
-            };
-        } else {
-        // Classify the error: transient (network/timeout) vs hard rejection.
-        //
-        // TRANSIENT → keep PROCESSING so the cron can retry later.
-        //   Refunding immediately on a network blip would cause a double-loss:
-        //   the provider may have already accepted and queued the order.
-        //
-        // HARD FAILURE → order cannot proceed → mark FAILED + refund.
-        const isTransient =
-            err.code === 'ECONNABORTED'  ||
-            err.code === 'ETIMEDOUT'     ||
-            err.code === 'ECONNRESET'    ||
-            err.code === 'ENOTFOUND'     ||
-            err.response?.status === 503 ||
-            err.response?.status === 504 ||
-            String(err.message ?? '').toLowerCase().includes('timeout');
-
-        if (isTransient) {
-            console.warn(`[Fulfillment] Transient error placing order ${orderId} — leaving PROCESSING for cron retry:`, err.message);
-            // Return a synthetic "still pending" result — DO NOT refund.
-            result = {
-                success: true,
-                providerOrderId: null,
-                providerStatus: 'Pending',         // → stays PROCESSING
-                rawResponse: { message: err.message, isTransient: true },
-                errorMessage: null,
-            };
-        } else {
-            // Hard failure: provider explicitly rejected or gave an unexpected error.
-            result = {
-                success: false,
-                providerOrderId: null,
-                providerStatus: 'Cancelled',
-                rawResponse: err.providerBody ?? { message: err.message },
-                errorMessage: err.message,
-            };
-        }
-        }
+        result = { success: true, providerOrderId: null, providerStatus: 'PLACEMENT_UNCERTAIN',
+            outcomeUncertain: true, rawResponse: { code: err.code || 'DISPATCH_UNCERTAIN' }, errorMessage: null };
     }
 
     if (isCoinRechargeOrder(order) && result?.definitePreSendFailure !== true) {
@@ -713,13 +686,13 @@ const executeOrder = async (orderId, provider = null, auditContext = null) => {
         console.error(`[Fulfillment] FATAL crash in executeOrder for ${orderId}:`, fatalErr);
 
         try {
-            if (nonIdempotentSaleAttempted && nonIdempotentOrder && isCoinRechargeOrder(nonIdempotentOrder)) {
+            if (nonIdempotentSaleAttempted && nonIdempotentOrder) {
                 await Order.findByIdAndUpdate(orderId, {
                     $set: {
                         status: ORDER_STATUS.MANUAL_REVIEW,
                         providerOutcome: 'uncertain',
-                        providerErrorCode: 'COIN_RECHARGE_POST_SALE_LOCAL_FAILURE',
-                        providerRawResponse: { errorCode: 'COIN_RECHARGE_POST_SALE_LOCAL_FAILURE' },
+                        providerErrorCode: 'POST_DISPATCH_LOCAL_FAILURE',
+                        providerRawResponse: { errorCode: 'POST_DISPATCH_LOCAL_FAILURE' },
                         fulfillmentLockUntil: null,
                         fulfillmentLockOwner: null,
                         lastCheckedAt: new Date(),
@@ -766,6 +739,7 @@ const executeOrder = async (orderId, provider = null, auditContext = null) => {
  * @returns {Promise<{ action: 'completed'|'failed'|'pending'|'skipped' }>}
  */
 const processOrderStatusResult = async (order, statusResult) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     if (order.status !== ORDER_STATUS.PROCESSING) {
         return { action: 'skipped' };
     }
@@ -1094,6 +1068,7 @@ const _escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * @returns {Promise<{ checked, completed, failed, pending, errors }>}
  */
 const pollProcessingOrders = async (providerOverride = null) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const stats = { checked: 0, completed: 0, failed: 0, pending: 0, manualReview: 0, errors: [] };
 
     // ── 1. Fetch all PROCESSING automatic orders with a provider-side ID ──────

@@ -8,6 +8,8 @@ const { enrichPublicProductContract } = require('./product.serializer');
 // ─── Sensitive fields that must NEVER reach non-admin clients ─────────────────
 
 const SENSITIVE_FIELDS = [
+    'rawPayload',
+    'basePrice',
     'providerPrice',
     'markupType',
     'markupValue',

@@ -18,12 +18,23 @@ require('../modules/providers/provider.model');
 require('../modules/providers/providerProduct.model');
 // Currency module — ensure model is registered + indexes synced before tests
 require('../modules/currency/currency.model');
+// Build journal collections before opening the first transaction. Collection
+// creation inside concurrent transactions can otherwise conflict.
+require('../shared/security/securityEvent');
+require('../shared/security/adminWalletAdjustment');
+require('../shared/security/supplierVelocity');
 
 // ─── DB Lifecycle ─────────────────────────────────────────────────────────────
 
 const connectTestDB = async () => {
+    if (process.env.NODE_ENV !== 'test' || !process.env.MONGO_TEST_URI
+        || !/^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\//.test(process.env.MONGO_TEST_URI)) {
+        throw new Error('Tests require an explicitly allocated loopback MongoDB replica set.');
+    }
     if (mongoose.connection.readyState === 0) {
-        await mongoose.connect(process.env.MONGO_TEST_URI);
+        // Migration tests intentionally create invalid legacy indexes/data. Keep
+        // each suite isolated so those fixtures cannot contaminate another suite.
+        await mongoose.connect(process.env.MONGO_TEST_URI, { dbName: `security_test_${require('node:crypto').randomUUID().replace(/-/g, '')}` });
     }
 
     /**
@@ -48,9 +59,7 @@ const connectTestDB = async () => {
      */
     await Promise.all(
         Object.values(mongoose.models).map((model) =>
-            model.syncIndexes().catch(() => {
-                /* ignore individual index errors in test env */
-            })
+            model.syncIndexes()
         )
     );
 };
@@ -148,6 +157,7 @@ const createAdmin = async (overrides = {}) => {
         name: 'Test Admin',
         email: `admin-${Date.now()}-${Math.random().toString(36).slice(2)}@test.com`,
         password: 'AdminPass@1',
+        isTwoFactorEnabled: true,
         role: ROLES.ADMIN,
         status: USER_STATUS.ACTIVE,
         verified: true,

@@ -13,7 +13,7 @@ const provider = {
 let http;
 let adapter;
 beforeEach(() => {
-    http = { get: jest.fn() };
+    http = { get: jest.fn(), interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } } };
     axios.create.mockReturnValue(http);
     adapter = new BrandOneCardAdapter(provider);
 });
@@ -36,7 +36,7 @@ test.each(['brand-one-card', 'brand one card', 'brandonecard'])('resolves new pr
 test('resolves adapterType and preserves the separate brand1-card adapter', () => {
     expect(getAdapter({ ...provider, slug: 'custom', adapterType: 'brand-one-card' })).toBeInstanceOf(BrandOneCardAdapter);
     for (const key of ['brand1-card', 'brand1 card', 'brand1card']) {
-        axios.create.mockReturnValue({ ...http, interceptors: { response: { use: jest.fn() } } });
+        axios.create.mockReturnValue({ ...http, interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } } });
         expect(getAdapter({ ...provider, slug: key })).toBeInstanceOf(AlkasrVipAdapter);
     }
 });

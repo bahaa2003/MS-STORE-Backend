@@ -217,10 +217,32 @@ const getMyProfile = async (userId) => {
  * Customer: Update own profile (self-service).
  * Only allows safe fields: name, email, phone, username, password.
  */
-const updateMyProfile = async (userId, { name, email, phone, username, password }) => {
+const updateMyProfile = async (userId, { name, email, phone, username, password, currentPassword }) => {
     const user = await User.findById(userId);
     if (!user) throw new NotFoundError('User');
 
+    // A profile edit must never change the denomination of an existing wallet.
+    if (email !== undefined && String(email).trim().toLowerCase() !== user.email) {
+        throw new BusinessRuleError('Email changes require verified account recovery.', 'EMAIL_CHANGE_REQUIRES_VERIFICATION');
+    }
+    if (password !== undefined) {
+        const credentials = await User.findById(userId).select('+password');
+        if (typeof password !== 'string' || password.length < 12 || Buffer.byteLength(password) > 72) {
+            throw new BusinessRuleError('Password must contain 12 to 72 bytes.', 'WEAK_PASSWORD');
+        }
+        if (typeof currentPassword !== 'string' || !credentials.password || !await credentials.comparePassword(currentPassword)) {
+            throw new BusinessRuleError('A valid current password is required.', 'CURRENT_PASSWORD_REQUIRED');
+        }
+    }
+
+
+
+    if (password || (email !== undefined && email !== user.email)) {
+        const credentialUser = await User.findById(userId).select('+password');
+        if (typeof currentPassword !== 'string' || !credentialUser.password || !await credentialUser.comparePassword(currentPassword)) throw new (require('../../shared/errors/AppError').AuthenticationError)('Current password required.');
+        if (password && (typeof password !== 'string' || password.length < 12 || password.length > 128)) throw new BusinessRuleError('Password must contain 12 to 128 characters.');
+        if (email !== undefined && email !== user.email) user.verified = false;
+    }
     if (name !== undefined) user.name = name;
     if (email !== undefined) user.email = email;
     if (phone !== undefined) user.phone = phone;

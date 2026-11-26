@@ -74,14 +74,14 @@ const listUsers = async ({
     if (status) filter.status = status;
     if (verified != null) filter.verified = verified;
     if (role) filter.role = role;
-    if (email) filter.email = { $regex: email, $options: 'i' };
+    if (email) filter.email = { $regex: require('../../shared/utils/literalSearch')(email), $options: 'i' };
     if (search) {
         const term = String(search).trim();
         if (term) {
             filter.$or = [
-                { name: { $regex: term, $options: 'i' } },
-                { email: { $regex: term, $options: 'i' } },
-                { username: { $regex: term, $options: 'i' } },
+                { name: { $regex: require('../../shared/utils/literalSearch')(term), $options: 'i' } },
+                { email: { $regex: require('../../shared/utils/literalSearch')(term), $options: 'i' } },
+                { username: { $regex: require('../../shared/utils/literalSearch')(term), $options: 'i' } },
             ];
         }
     }
@@ -132,6 +132,7 @@ const getUserById = async (id) => {
  * Admin update of a user (name, email, groupId, status, verified).
  */
 const updateUser = async (id, data, adminId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS', data);
     const user = await _findOrFail(id);
     const before = user.toObject();
 
@@ -175,6 +176,7 @@ const updateUser = async (id, data, adminId) => {
 // ─── Soft Delete ───────────────────────────────────────────────────────────────
 
 const deleteUser = async (id, adminId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS');
     const user = await _findOrFail(id);
 
     if (user.deletedAt) throw new BusinessRuleError('User is already deleted.', 'ALREADY_DELETED');
@@ -234,6 +236,7 @@ const listDeletedUsers = async ({
  * so the admin can re-approve when ready.
  */
 const restoreUser = async (id, adminId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS');
     const user = await _findOrFail(id);
 
     if (!user.deletedAt) {
@@ -269,6 +272,7 @@ const { approveUser, rejectUser } = require('../users/user.service');
  * Guards: cannot demote yourself, cannot change a deleted user's role.
  */
 const updateUserRole = async (id, role, adminId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS', {}, true);
     const user = await _findOrFail(id);
     if (user._id.toString() === adminId.toString()) {
         throw new BusinessRuleError('You cannot change your own role.', 'SELF_ROLE_CHANGE');
@@ -308,6 +312,7 @@ const updateUserRole = async (id, role, adminId) => {
  * old-currency amount.
  */
 const updateUserCurrency = async (id, currency, adminId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS');
     const user = await _findOrFail(id);
     const code = currency.toUpperCase();
 
@@ -370,6 +375,7 @@ const updateUserCurrency = async (id, currency, adminId) => {
  * Assigns the plain-text password — the pre-save hook auto-hashes via bcrypt.
  */
 const resetUserPassword = async (id, newPassword, adminId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS');
     // Need to select password field explicitly since it has select: false
     const user = await User.findById(id).select('+password');
     if (!user) throw new NotFoundError('User');
@@ -396,6 +402,7 @@ const resetUserPassword = async (id, newPassword, adminId) => {
  * Admin update of a user's avatar URL.
  */
 const updateUserAvatar = async (id, avatarUrl, adminId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS');
     const user = await _findOrFail(id);
 
     const previousAvatar = user.avatar;
@@ -420,6 +427,7 @@ const updateUserAvatar = async (id, avatarUrl, adminId) => {
  * Admin update of a user's credit limit (overdraft allowance).
  */
 const updateUserCreditLimit = async (id, creditLimit, adminId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS', { creditLimit });
     const user = await _findOrFail(id);
 
     const previousCreditLimit = user.creditLimit || 0;
@@ -449,6 +457,7 @@ const updateUserCreditLimit = async (id, creditLimit, adminId) => {
  * @param {string|ObjectId} adminId     — acting admin's user ID
  */
 const updateUserPermissions = async (id, permissions, adminId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS', {}, true);
     const user = await _findOrFail(id);
 
     const previousPermissions = [...(user.permissions || [])];

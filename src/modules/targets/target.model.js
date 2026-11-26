@@ -159,6 +159,9 @@ targetOrderSchema.virtual('isPending').get(function () {
 });
 
 const TargetApp = mongoose.model('TargetApp', targetAppSchema);
+for (const operation of ['save', 'findOneAndUpdate', 'updateOne', 'updateMany', 'insertMany']) {
+    targetOrderSchema.pre(operation, function emergencyGuard(next) { require('../../shared/security/emergency').assertExecutionAllowed(); next(); });
+}
 const TargetOrder = mongoose.model('TargetOrder', targetOrderSchema);
 
 module.exports = { TargetApp, TargetOrder, TARGET_ORDER_STATUS };

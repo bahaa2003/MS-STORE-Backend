@@ -337,6 +337,7 @@ const pollProviderGroup = async (providerId, providerDoc, orders) => {
  * @returns {Promise<PollStats>}
  */
 const pollPendingOrders = async (options = {}) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const { adapterOverrides = {} } = options;
     const polledAt = new Date();
 

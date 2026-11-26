@@ -70,7 +70,8 @@ const _createTransactionRecord = async ({
  * @returns {{ walletDeducted: number, creditUsedAmount: number, transaction: WalletTransaction }}
  */
 const debitWalletAtomic = async ({ userId, amount, reference = null, description = '', session }) => {
-    if (amount <= 0) {
+    require('../../shared/security/emergency').assertExecutionAllowed();
+    if (!Number.isFinite(amount) || amount <= 0) {
         throw new BusinessRuleError('Debit amount must be greater than zero.', 'INVALID_AMOUNT');
     }
 
@@ -146,7 +147,8 @@ const debitWalletAtomic = async ({ userId, amount, reference = null, description
  * @returns {{ transaction: WalletTransaction }}
  */
 const forcedDebitWallet = async ({ userId, amount, reference = null, description = '', session }) => {
-    if (amount <= 0) {
+    require('../../shared/security/emergency').assertExecutionAllowed();
+    if (!Number.isFinite(amount) || amount <= 0) {
         throw new BusinessRuleError('Debit amount must be greater than zero.', 'INVALID_AMOUNT');
     }
 
@@ -192,8 +194,9 @@ const refundWalletAtomic = async ({
     description = '',
     session,
 }) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const totalRefund = parseFloat((walletDeducted + creditUsedAmount).toFixed(2));
-    if (totalRefund <= 0) {
+    if (!Number.isFinite(totalRefund) || walletDeducted < 0 || creditUsedAmount < 0 || totalRefund <= 0) {
         throw new BusinessRuleError('Refund amount must be greater than zero.', 'INVALID_AMOUNT');
     }
 
@@ -241,7 +244,8 @@ const refundWalletAtomic = async ({
  * Session is optional — works on standalone MongoDB instances.
  */
 const creditWalletDirect = async ({ userId, amount, reference = null, description = '', session }) => {
-    if (amount <= 0) {
+    require('../../shared/security/emergency').assertExecutionAllowed();
+    if (!Number.isFinite(amount) || amount <= 0) {
         throw new BusinessRuleError('Credit amount must be greater than zero.', 'INVALID_AMOUNT');
     }
 

@@ -204,7 +204,7 @@ describe('[2] Admin Wallet Service', () => {
         const { customer, admin } = await setup();
         const before = customer.walletBalance;
 
-        await adminWalletService.addFunds(customer._id, 50, 'Test credit', admin._id);
+        await adminWalletService.addFunds(customer._id, 50, 'Test credit', admin._id, require('node:crypto').randomUUID());
 
         const updated = await User.findById(customer._id);
         expect(updated.walletBalance).toBeCloseTo(before + 50, 2);
@@ -216,13 +216,13 @@ describe('[2] Admin Wallet Service', () => {
 
     it('addFunds rejects amount = 0', async () => {
         const { customer, admin } = await setup();
-        await expect(adminWalletService.addFunds(customer._id, 0, 'bad', admin._id))
+        await expect(adminWalletService.addFunds(customer._id, 0, 'bad', admin._id, require('node:crypto').randomUUID()))
             .rejects.toMatchObject({ code: 'INVALID_ADJUSTMENT_AMOUNT' });
     });
 
-    it('addFunds rejects amount > 100000', async () => {
+    it('addFunds rejects amount > 5000', async () => {
         const { customer, admin } = await setup();
-        await expect(adminWalletService.addFunds(customer._id, 100_001, 'too big', admin._id))
+        await expect(adminWalletService.addFunds(customer._id, 5_001, 'too big', admin._id, require('node:crypto').randomUUID()))
             .rejects.toMatchObject({ code: 'INVALID_ADJUSTMENT_AMOUNT' });
     });
 
@@ -230,7 +230,7 @@ describe('[2] Admin Wallet Service', () => {
         const { customer, admin } = await setup();
         const before = customer.walletBalance;   // 100 from helper
 
-        await adminWalletService.deductFunds(customer._id, 30, 'Test debit', admin._id);
+        await adminWalletService.deductFunds(customer._id, 30, 'Test debit', admin._id, require('node:crypto').randomUUID());
 
         const updated = await User.findById(customer._id);
         expect(updated.walletBalance).toBeCloseTo(before - 30, 2);
@@ -243,7 +243,7 @@ describe('[2] Admin Wallet Service', () => {
     it('deductFunds throws INSUFFICIENT_BALANCE when wallet is too low', async () => {
         const { customer, admin } = await setup();
         // customer has 100 — try to deduct 200
-        await expect(adminWalletService.deductFunds(customer._id, 200, 'overdraft', admin._id))
+        await expect(adminWalletService.deductFunds(customer._id, 200, 'overdraft', admin._id, require('node:crypto').randomUUID()))
             .rejects.toMatchObject({ code: 'INSUFFICIENT_BALANCE' });
 
         // Wallet must be unchanged
@@ -261,8 +261,8 @@ describe('[2] Admin Wallet Service', () => {
 
     it('getTransactionHistory returns paginated transactions', async () => {
         const { customer, admin } = await setup();
-        await adminWalletService.addFunds(customer._id, 10, 'r1', admin._id);
-        await adminWalletService.addFunds(customer._id, 20, 'r2', admin._id);
+        await adminWalletService.addFunds(customer._id, 10, 'r1', admin._id, require('node:crypto').randomUUID());
+        await adminWalletService.addFunds(customer._id, 20, 'r2', admin._id, require('node:crypto').randomUUID());
 
         const result = await adminWalletService.getTransactionHistory(customer._id, { page: 1, limit: 5 });
         expect(result.transactions.length).toBeGreaterThanOrEqual(2);
@@ -477,6 +477,11 @@ describe('[4] Joi Validation Schemas', () => {
     it('walletAdjustment: requires positive amount', () => {
         const err = runBodyValidation(schemas.walletAdjustment, { amount: -5, reason: 'x' });
         expect(err).not.toBeNull();
+    });
+
+    it('walletAdjustment: rejects amounts above 5000', () => {
+        const err = runBodyValidation(schemas.walletAdjustment, { amount: 5001, reason: 'Admin top-up' });
+        expect(err).toBeTruthy();
     });
 
     it('walletAdjustment: requires reason', () => {

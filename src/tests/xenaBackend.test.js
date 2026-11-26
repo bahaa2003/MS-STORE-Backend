@@ -192,7 +192,7 @@ const makeXenaProvider = (overrides = {}) => Provider.create({
 const makeFakeAxios = () => ({
     post: jest.fn(),
     get: jest.fn(),
-    interceptors: { response: { use: jest.fn() } },
+    interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } },
 });
 
 const makeXenaOrderFixture = async ({
@@ -287,7 +287,7 @@ describe('Xena credentials', () => {
     it('encrypts credentials at rest, decrypts internally, redacts serializers, and preserves blank updates', async () => {
         const provider = await makeXenaProvider({ apiToken: 'plain-secret' });
         expect(isEncrypted(provider.apiToken)).toBe(true);
-        expect(decryptCredential(provider.apiToken)).toBe('plain-secret');
+        expect(decryptCredential(provider.apiToken, provider.baseUrl)).toBe('plain-secret');
         expect(provider.effectiveToken).toBe('plain-secret');
 
         const json = provider.toJSON();
@@ -298,7 +298,7 @@ describe('Xena credentials', () => {
 
         await providerService.updateProvider(provider._id, { apiToken: '' });
         const refreshed = await Provider.findById(provider._id);
-        expect(decryptCredential(refreshed.apiToken)).toBe('plain-secret');
+        expect(decryptCredential(refreshed.apiToken, refreshed.baseUrl)).toBe('plain-secret');
     });
 });
 
@@ -324,7 +324,7 @@ describe('Xena connection lifecycle and product config', () => {
         expect(verify.connectionId).toBeUndefined();
         expect(FakeXenaAdapter.verifyCalls[0]).toMatchObject({ connectionId: 'con_old', code: '123456' });
 
-        const saved = await Provider.findById(provider._id).lean();
+        const saved = await Provider.findById(provider._id);
         expect(JSON.stringify(saved)).not.toContain('super-secret-password');
         expect(JSON.stringify(saved)).not.toContain('123456');
 
@@ -353,7 +353,7 @@ describe('Xena connection lifecycle and product config', () => {
             password: 'new-password',
         })).rejects.toMatchObject({ code: 'XENA_BAD_GATEWAY' });
 
-        const saved = await Provider.findById(provider._id).lean();
+        const saved = await Provider.findById(provider._id);
         expect(saved.xenaConfig).toMatchObject({
             connectionId: 'con_old',
             connectionStatus: XENA_CONNECTION_STATUS.CONNECTED,
@@ -467,7 +467,7 @@ describe('Xena connection lifecycle and product config', () => {
             targetUid: '9178631',
         })).rejects.toMatchObject({ code: 'XENA_REAUTHENTICATION_REQUIRED' });
 
-        const saved = await Provider.findById(provider._id).lean();
+        const saved = await Provider.findById(provider._id);
         expect(saved.xenaConfig.connectionId).toBe('con_existing');
         expect(saved.xenaConfig.connectionStatus).toBe(XENA_CONNECTION_STATUS.REAUTHENTICATION_REQUIRED);
     });
@@ -589,40 +589,53 @@ describe('Xena admin HTTP connection lifecycle', () => {
     let server;
     let baseUrl;
 
-    beforeAll((done) => {
-        server = app.listen(0, () => {
-            baseUrl = `http://127.0.0.1:${server.address().port}`;
-            done();
-        });
+    // undici (Node fetch) refuses a short list of "bad ports". An ephemeral
+    // port can occasionally land on one (e.g. 6666), which made this suite flaky
+    // in full runs. Bind again instead of failing for an unrelated reason.
+    const blockedPorts = new Set([6665, 6666, 6667, 6668, 6669, 6679, 6697]);
+    const listenOnSafePort = () => new Promise((resolve, reject) => {
+        const attempt = () => {
+            const candidate = app.listen(0, () => {
+                const assigned = candidate.address().port;
+                if (blockedPorts.has(assigned)) { candidate.close(() => attempt()); return; }
+                resolve(candidate);
+            });
+            candidate.on('error', reject);
+        };
+        attempt();
+    });
+
+    beforeAll(async () => {
+        server = await listenOnSafePort();
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
     });
 
     afterAll((done) => { server.close(done); });
 
     const adminToken = async () => {
         const admin = await createAdmin();
-        return jwt.sign({ id: admin._id, role: admin.role }, config.jwt.secret, { expiresIn: '1h' });
+        return require('../shared/security/tokens').sign(admin, 'access', { mfaVerified: true });
     };
 
     const customerToken = async () => {
         const { customer } = await createCustomerWithGroup({ walletBalance: 100, creditLimit: 0 }, { percentage: 0 });
         return {
             customer,
-            token: jwt.sign({ id: customer._id, role: customer.role }, config.jwt.secret, { expiresIn: '1h' }),
+            token: require('../shared/security/tokens').sign(customer),
         };
     };
 
-    const request = async (method, path, token, body = undefined) => {
-        const res = await fetch(`${baseUrl}${path}`, {
-            method,
-            headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': 'application/json',
-            },
-            body: body === undefined ? undefined : JSON.stringify(body),
+    const request = (method, path, token, body = undefined) => new Promise((resolve, reject) => {
+        const data = body === undefined ? null : JSON.stringify(body);
+        const req = require('node:http').request(`${baseUrl}${path}`, { method, headers: {
+            Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+            ...(data ? { 'Content-Length': Buffer.byteLength(data) } : {}),
+        } }, (res) => {
+            const chunks = []; res.on('data', (chunk) => chunks.push(chunk));
+            res.on('end', () => { try { resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString()) }); } catch (error) { reject(error); } });
         });
-        const json = await res.json().catch(() => ({}));
-        return { status: res.status, json };
-    };
+        req.on('error', reject); if (data) req.write(data); req.end();
+    });
 
     it('covers challenge success, reconnect challenge, invalid input, and upstream challenge errors', async () => {
         const token = await adminToken();
@@ -720,7 +733,7 @@ describe('Xena admin HTTP connection lifecycle', () => {
             }
         }
 
-        const saved = await Provider.findById(provider._id).lean();
+        const saved = await Provider.findById(provider._id);
         expect(JSON.stringify(saved)).not.toContain('123456');
         expect(JSON.stringify(saved)).not.toContain('secret-password');
     });

@@ -80,6 +80,12 @@ const walletTransactionSchema = new mongoose.Schema(
 walletTransactionSchema.index({ userId: 1, createdAt: -1 });
 walletTransactionSchema.index({ reference: 1 });
 
+for (const operation of ['save', 'findOneAndUpdate', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'insertMany']) {
+    walletTransactionSchema.pre(operation, function emergencyGuard(next) {
+        require('../../shared/security/emergency').assertExecutionAllowed();
+        next();
+    });
+}
 const WalletTransaction = mongoose.model('WalletTransaction', walletTransactionSchema);
 
 module.exports = { WalletTransaction, TRANSACTION_TYPES, TRANSACTION_STATUS };

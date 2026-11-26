@@ -2,7 +2,7 @@
 
 // Provider.baseUrl is the complete remote Canonical B2B base. It is never
 // rewritten or appended with /client/api here.
-const axios = require('axios');
+const axios = require('../../../shared/security/supplierHttp');
 const { BaseProviderAdapter } = require('./base.adapter');
 const DEFAULT_TIMEOUT_MS = 180_000;
 const SECRET_KEY = /token|api[_-]?key|authorization|password|secret/i;

@@ -20,6 +20,7 @@ const router = Router();
 
 // All provider routes are admin-only
 router.use(authenticate, authorize('ADMIN', 'SUPERVISOR'), requirePermission('MANAGE_SUPPLIERS'));
+router.use(require('../../shared/security/accountAuthorization').recent);
 
 // =============================================================================
 // LAYER 1 — PROVIDER CRUD

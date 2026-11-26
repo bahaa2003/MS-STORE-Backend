@@ -4,3 +4,7 @@ dist/
 *.log
 .wwebjs_auth/
 .wwebjs_cache/
+
+# Private customer evidence is runtime data, never source or release content.
+/uploads/deposits/
+/uploads/targets/

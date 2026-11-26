@@ -27,8 +27,7 @@
  *   EXCHANGE_RATE_TIMEOUT_MS (default: 10000)
  */
 
-const https = require('https');
-const http = require('http');
+const supplierHttp = require('../shared/security/supplierHttp');
 const { Currency } = require('../modules/currency/currency.model');
 const { invalidateCurrencyCache } = require('./currencyConverter.service');
 
@@ -40,45 +39,38 @@ const EXCHANGE_RATE_API_URL =
 
 const TIMEOUT_MS = parseInt(process.env.EXCHANGE_RATE_TIMEOUT_MS ?? '10000', 10);
 
-// ── Internal: HTTP fetch (no external deps) ───────────────────────────────────
+// ── Internal: HTTP fetch through the shared outbound policy ───────────────────
+//
+// The exchange-rate feed is not a supplier, but it is still an outbound request
+// driven by configuration. It uses the same hardened transport as supplier
+// traffic: HTTPS only, the configured origin pinned (no redirects, no proxy,
+// verified TLS, public-address DNS at connect time) and sanitized errors.
+
+const _rateClient = () => {
+    const configured = new URL(EXCHANGE_RATE_API_URL);
+    if (configured.protocol !== 'https:') throw new Error('EXCHANGE_RATE_API_URL must use https.');
+    const allowedOrigin = configured.origin;
+    return supplierHttp.create(
+        { baseURL: allowedOrigin, timeout: TIMEOUT_MS, maxRedirects: 0 },
+        [allowedOrigin]
+    );
+};
 
 /**
- * Minimal JSON fetch over http/https without axios or node-fetch.
- * Returns the parsed JSON body.
+ * Fetch JSON from the configured exchange-rate API.
+ * The access key is sent as a query parameter because the upstream provider
+ * requires it; it is passed through client params so the shared client redacts
+ * it from errors and responses.
  *
  * @param {string} url
- * @param {number} timeoutMs
  * @returns {Promise<Object>}
  */
-const _fetchJson = (url, timeoutMs = TIMEOUT_MS) =>
-    new Promise((resolve, reject) => {
-        const driver = url.startsWith('https') ? https : http;
-
-        const req = driver.get(url, { timeout: timeoutMs }, (res) => {
-            if (res.statusCode < 200 || res.statusCode >= 300) {
-                return reject(
-                    new Error(`Exchange rate API responded with HTTP ${res.statusCode}`)
-                );
-            }
-
-            let body = '';
-            res.on('data', (chunk) => { body += chunk; });
-            res.on('end', () => {
-                try {
-                    resolve(JSON.parse(body));
-                } catch (e) {
-                    reject(new Error(`Exchange rate API returned invalid JSON: ${e.message}`));
-                }
-            });
-        });
-
-        req.on('timeout', () => {
-            req.destroy();
-            reject(new Error(`Exchange rate API request timed out after ${timeoutMs}ms`));
-        });
-
-        req.on('error', reject);
-    });
+const _fetchJson = async (url, params) => {
+    const target = new URL(url);
+    const client = _rateClient();
+    const res = await client.get(`${target.pathname}${target.search}`, { responseType: 'json', params });
+    return res.data;
+};
 
 // ── Main: syncRates ───────────────────────────────────────────────────────────
 
@@ -117,13 +109,12 @@ const syncRates = async (options = {}) => {
         rates = options.ratesOverride;
     } else {
         let apiUrl = EXCHANGE_RATE_API_URL;
-        if (process.env.EXCHANGE_RATE_API_KEY) {
-            const separator = apiUrl.includes('?') ? '&' : '?';
-            apiUrl += `${separator}access_key=${process.env.EXCHANGE_RATE_API_KEY}`;
-        }
+        const params = process.env.EXCHANGE_RATE_API_KEY
+            ? { access_key: process.env.EXCHANGE_RATE_API_KEY }
+            : undefined;
 
         try {
-            const json = await _fetchJson(apiUrl);
+            const json = await _fetchJson(apiUrl, params);
             rates = json.rates ?? json.conversion_rates ?? json;   // normalise common response shapes
         } catch (err) {
             result.errors.push(`[fetch] ${err.message}`);

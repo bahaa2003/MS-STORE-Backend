@@ -12,7 +12,13 @@ const stopUpstream = async () => { if (!upstream || upstream.killed) return; awa
 beforeAll(async () => {
     await startUpstream(); const seeded = await upstreamRequest('seed', { token, compatProductId: productId }); upstreamUserId = seeded.userId;
     await mongoose.connect(process.env.MONGO_TEST_URI, { dbName: `ms_b2b_downstream_${process.pid}_${Date.now()}` }); await Promise.all(Object.values(mongoose.models).map((model) => model.syncIndexes().catch(() => undefined)));
-    provider = await Provider.create({ name: 'Local Canonical Upstream', slug: 'local-canonical-upstream', adapterType: 'canonical-b2b', baseUrl: `http://127.0.0.1:${upstreamPort}/client/api`, apiToken: token, isActive: true, syncInterval: 0 }); adapter = getProviderAdapter(provider, { timeoutMs: 5000 });
+    // Business integration uses an explicitly injected local fixture transport. The
+    // production SSRF mechanism is tested independently and is never disabled.
+    const localClient = require('axios').create({ baseURL: `http://127.0.0.1:${upstreamPort}/client/api`, headers: { 'api-token': token }, proxy: false });
+    const { registerAdapter } = require('../modules/providers/adapters/adapter.factory');
+    class LocalFixtureAdapter extends CanonicalB2BAdapter { constructor(document, options = {}) { super(document, { ...options, httpClient: localClient }); } }
+    registerAdapter('canonical-b2b', LocalFixtureAdapter);
+    provider = await Provider.create({ name: 'Local Canonical Upstream', slug: 'local-canonical-upstream', adapterType: 'canonical-b2b', baseUrl: 'https://upstream.example/client/api', apiToken: token, isActive: true, syncInterval: 0 }); adapter = getProviderAdapter(provider, { timeoutMs: 5000 });
 });
 afterAll(async () => { await mongoose.disconnect(); await stopUpstream(); });
 
@@ -33,7 +39,7 @@ describe('Canonical B2B local upstream/downstream integration', () => {
 
     test('real downstream fulfillment uses persisted orderNumber as the upstream UUID', async () => {
         const providerProduct = await ProviderProduct.findOne({ provider: provider._id, externalProductId: String(productId) }); const group = await Group.create({ name: 'Local downstream group', percentage: 0, isActive: true }); const user = await User.create({ name: 'Local downstream customer', email: `downstream-${Date.now()}@test.invalid`, password: 'TestPassword@1', role: ROLES.CUSTOMER, status: USER_STATUS.ACTIVE, verified: true, groupId: group._id, walletBalance: 100, creditLimit: 0, creditUsed: 0 }); const product = await Product.create({ name: 'Downstream Canonical Product', basePrice: '10', minQty: 1, maxQty: 1, isActive: true, executionType: ORDER_EXECUTION_TYPES.AUTOMATIC, provider: provider._id, providerProduct: providerProduct._id, providerMapping: { player_id: 'player_id' } });
-        const order = await Order.create({ userId: user._id, productId: product._id, orderNumber: fulfillmentReference, quantity: 1, unitPrice: '10', totalPrice: '10', basePriceSnapshot: '10', markupPercentageSnapshot: 0, finalPriceCharged: '10', groupIdSnapshot: group._id, walletDeducted: 10, creditUsedAmount: '0', chargedAmount: 10, currency: 'USD', status: ORDER_STATUS.PROCESSING, executionType: ORDER_EXECUTION_TYPES.AUTOMATIC, customerInput: { values: { player_id: '123456789' }, fieldsSnapshot: [] } });
+        const order = await Order.create({ userId: user._id, productId: product._id, orderNumber: fulfillmentReference, quantity: 1, unitPrice: '10', totalPrice: '10', usdAmount: '10', basePriceSnapshot: '10', markupPercentageSnapshot: 0, finalPriceCharged: '10', groupIdSnapshot: group._id, walletDeducted: 10, creditUsedAmount: '0', chargedAmount: 10, currency: 'USD', status: ORDER_STATUS.PROCESSING, executionType: ORDER_EXECUTION_TYPES.AUTOMATIC, customerInput: { values: { player_id: '123456789' }, fieldsSnapshot: [] } });
         expect(await executeOrder(order._id)).toMatchObject({ placed: true }); const fresh = await Order.findById(order._id).lean(); const upstreamOrder = await upstreamRequest('snapshot', { userId: upstreamUserId, idempotencyKey: String(fulfillmentReference) }); expect(fresh).toMatchObject({ status: ORDER_STATUS.PROCESSING, providerStatus: 'wait', providerOrderId: upstreamOrder.order.compatOrderId }); expect(upstreamOrder).toMatchObject({ orderCount: 2, walletBalance: 80, order: { idempotencyKey: String(fulfillmentReference) } });
     });
 });

@@ -218,8 +218,8 @@ const updateOrderStatusSchema = Joi.object({
 // ─── Wallet schemas ───────────────────────────────────────────────────────────
 
 const walletAdjustmentSchema = Joi.object({
-    amount: Joi.number().positive().max(100_000).required().messages({
-        'number.max': 'Maximum single adjustment is 100,000',
+    amount: Joi.number().positive().max(5_000).required().messages({
+        'number.max': 'Maximum single adjustment is 5,000',
         'number.positive': 'Amount must be a positive number',
         'any.required': 'Amount is required',
     }),

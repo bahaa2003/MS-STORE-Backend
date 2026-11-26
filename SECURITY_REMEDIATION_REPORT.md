@@ -1,0 +1,46 @@
+> Follow-up, 26 November 2026: the unchanged original requirements are saved in [FINAL_INDEPENDENT_SECURITY_REVIEW.md](FINAL_INDEPENDENT_SECURITY_REVIEW.md). P1-06 terminal rejection persistence/status and replay handling were implemented and verified by **125/125 targeted tests across 3 suites**, 0 failures/skips (`security-independent-rejection-lifecycle.json`). The 1,020-case full run and frontend/browser results below remain prior-snapshot evidence; no new full 1,023-case pass is claimed. P1-06 remains OPEN for operator UI and cross-device reconciliation. See the latest progress entry.
+
+> Independent review continuation, 26 November 2026: backend **1,020/1,020 (31 suites)**; security unit **106/106**; security HTTP integration **71/71**, recovery **9/9**, upload content **2/2**, and existing limited egress fixtures **5/5** (included in the backend total); frontend **40/40**, build/lint passed; browser **12/12**; both full dependency audits **0 advisories**. Historical counts/readiness claims below are superseded by [FINAL_INDEPENDENT_REVIEW_RESPONSE.md](FINAL_INDEPENDENT_REVIEW_RESPONSE.md). Protected-client virtual-network TLS/DNS/redirect coverage, OS isolation, exhaustive authorization coverage, audit export/grants, operator idempotency reconciliation UI and live compatibility gates remain OPEN. Production recovery is **NOT READY**. Earlier evidence is preserved.
+
+<!-- CURRENT-CONTINUATION -->
+> Current local verification (26 November 2026): backend 983/983 across 29 suites; frontend 39/39; full-stack browser 10/10; build/lint passed. Both full dependency audits report zero known advisories. These values supersede older counts and frontend blockers below. See [SECURITY_CONTINUATION_REPORT.md](SECURITY_CONTINUATION_REPORT.md) for exact commands, implemented changes and unresolved production prerequisites. No deployment occurred; production recovery is NOT READY.
+<!-- END-CURRENT-CONTINUATION -->
+
+# Implemented local remediation
+
+Readiness remains governed by the test report and deployment gates. No production action was taken.
+
+## Changes
+
+- Supplier transport: `shared/security/supplierHttp.js` is imported by all seven real adapters. It checks exact out-of-band HTTPS origins and connection-time DNS, rejects nonpublic IPv4/IPv6 and embedded credentials, enforces verified TLS, disables environmental proxies/redirects, limits time/size, strips credential reflections and sanitizes transport failures. No custom HTTP-client injection was added to production request inputs.
+- Credential storage: provider model + `providerCredentialCrypto.js` use independent 32-byte hex keys, version/key ID and authenticated origin. Legacy ciphertext/plaintext persisted credentials fail closed. Changing destination requires replacement credentials; encrypted envelopes cannot be submitted as new credentials. API object/JSON/lean results redact secrets. Ordinary administrators cannot alter the environment allowlist.
+- Authentication: `tokens.js`, authentication service/middleware and user model use short scoped access/pending tokens, explicit algorithm/issuer/audience, security stamps, MFA claims, revocation on sensitive writes and explicit session termination. Password reset/role/status/MFA changes also clear reseller API credentials. Reseller token authentication now uses an indexed SHA-256 lookup followed by bcrypt verification instead of scanning/bcrypt-checking every account. Existing reseller tokens without a lookup hash require regeneration. No refresh-token issuer existed; unknown refresh-purpose tokens cannot access business endpoints.
+- OAuth: new persistent TTL grants validate one-use state and exchange a browser-bound short handoff code. Application MFA applies at exchange. Verified email is required and silent account linking is disabled. Full access and MFA tokens are returned only in exchange JSON, never redirect URLs.
+- Authorization: privileged middleware covers legacy and current JWT paths; recent login required for privileged mutations, supervisors cannot mutate privileged accounts/access rights, supplier destination/credential writes require ADMIN. Customer permission strings cannot satisfy `requirePermission`.
+- Financial integrity: administrative adjustments now transact balance, ledger, idempotency/fingerprint and security event together. Deposit approval now transacts status and wallet credit. Fulfillment refund marker moved inside its credit transaction. Generic supplier re-placement retries and unsafe bulk debt adjustments fail closed pending reconciliation design. These changes intentionally break unsafe legacy operations.
+- Emergency: `emergency.js` combines explicit environment freeze with an operator-owned shared filesystem marker, checked on supplier transport, financial entry points and model writes. Other non-auth HTTP writes are also rejected during freeze. Missing/invalid production switch configuration fails safely.
+- Audit: request correlation/actual actor context; recursive credential redaction; durable security-event intent before privileged writes; explicit supplier credential-change intent/outcome without credential material; transaction-bound wallet/deposit events; MFA challenge events, outcomes/rejections and auth telemetry. An outcome audit failure freezes the affected process. Shared operator control and external alerting are still required across workers.
+- Additional controls: explicit trusted proxy CIDRs, no query URL access logging, operator/prototype key rejection, SVG upload refusal and private receipt/proof ownership checks, production seed prohibition, replica-set production requirement, compatible dependency security updates.
+
+## Necessary breaking changes
+
+1. All historical unscoped JWTs become invalid; access sessions last 15 minutes and require relogin after sensitive changes.
+2. OAuth frontend must POST the returned code to `/api/auth/oauth/exchange` with browser credentials and handle `requires2FA`/`tempToken`; remove code from history immediately. Do not store tokens in URLs.
+3. Existing supplier secrets must be replaced using trusted independent configuration. Legacy decryption is deliberately unavailable in request paths. Never restore the compromised JWT key.
+4. Add/deduct/set wallet requests require a stable `Idempotency-Key` header retained across retries; direct service callers must supply its explicit final argument. A different payload with the same key is a conflict.
+5. Privileged changes require authentication within five minutes; frontend must reauthenticate on the step-up response, preserving the intended action/key.
+6. Self password/email changes require `currentPassword`; new passwords require 12–128 characters. Existing Google accounts cannot silently link by matching email; a reviewed explicit linking flow is still required.
+7. Generic supplier retries and bulk debt adjustments return explicit reconciliation/migration errors. Their UI controls must explain this, not retry automatically.
+8. Receipt/proof previews must fetch with Authorization and use a Blob URL; plain public image links to private assets no longer work. New SVG uploads are refused.
+
+## Database and key migration
+
+New collections: OAuthGrant (unique digest, TTL), WalletAdjustment (unique actor/key), SecurityEvent (append-only application convention). AuditLog gains optional correlationId. Users gain sessionVersion string, twoFactorAttempts and an indexed, select-false apiTokenLookupHash. Existing missing sessionVersion hydrates as `0`; controlled recovery should revoke all users by assigning fresh security stamps and clearing API tokens, token lookup hashes and pending OTPs. Review existing indexes before building; no production migration was run. A duplicate category slug index declaration was removed while retaining its unique sparse field index. Test index failures now propagate, and each suite has its own loopback-only ephemeral database.
+
+Credential v2 format is `enc:v2:<key-id>:<origin-base64url>:<iv>:<tag>:<ciphertext>`. AES-GCM authenticates the canonical origin as additional data. Keep retired independent keys only for a controlled re-encryption window; write all replacements with the active ID. Test rotation with a sanitized database copy. Replacing compromised supplier keys is preferred to decrypting them. Old JWT-derived encryption is never restored as a runtime fallback.
+
+## Remaining risks
+
+All unresolved audit findings and unexecuted verification are release blockers. In particular: remaining upstream advisories, complete crash-safe audit/outbox coverage, live egress/TLS/proxy validation, upload content verification, all operational repair/recovery scripts, explicit account linking, full frontend browser tests and supplier/payment reconciliation. Model/service guards do not constrain an operator using a native database client or an already-compromised host. The freeze prevents new checked operations, not a packet or transaction already in flight. No incident indicators or suspected accounts were modified in production.
+
+The exact changed-file manifest is generated in SECURITY_CHANGED_FILES.md after verification; the Git diff is the reviewable source of truth. Test fixture changes implement the new contracts; dedicated security tests exercise real security modules rather than mocking them away.

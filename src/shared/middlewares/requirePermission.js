@@ -29,7 +29,7 @@ const requirePermission = (permissionName) => (req, res, next) => {
     }
 
     // Check user-level permissions array
-    if (req.user.permissions && req.user.permissions.includes(permissionName)) {
+    if (req.user.role === 'SUPERVISOR' && req.user.permissions && req.user.permissions.includes(permissionName)) {
         return next();
     }
 

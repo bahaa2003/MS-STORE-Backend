@@ -38,7 +38,8 @@ require('./shared/startup/defaultSettingsSeed').startDefaultSettingsSeed();
 
 
 const app = express();
-app.set('trust proxy', 1);
+app.set('trust proxy', process.env.TRUSTED_PROXY_CIDRS ? process.env.TRUSTED_PROXY_CIDRS.split(',').map((v) => v.trim()) : false);
+app.use(require('./shared/security/requestContext').middleware);
 
 // ── Security Middlewares ──────────────────────────────────────────────────────
 app.use(helmet({
@@ -58,7 +59,8 @@ const getAllowedOrigins = () => {
         }
         return raw.split(',').map((s) => s.trim()).filter(Boolean);
     }
-    return '*'; // development / test — allow all
+    // Credentialed OAuth handoff must work in local/staging browsers too.
+    return String(process.env.ALLOWED_ORIGINS || config.frontend.url).split(',').map((value) => value.trim()).filter(Boolean);
 };
 
 app.use(
@@ -71,16 +73,38 @@ app.use(
 
 // ── Request Parsing ───────────────────────────────────────────────────────────
 app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.urlencoded({ extended: false, limit: '10mb' }));
+app.use((req, res, next) => {
+    const dangerous = (value) => value && typeof value === 'object' && Object.entries(value).some(([key, nested]) => key.startsWith('$') || key.includes('.') || ['__proto__', 'prototype', 'constructor'].includes(key) || dangerous(nested));
+    if (dangerous(req.body) || dangerous(req.query)) return next(new AppError('Unsafe input keys.', 400, 'INVALID_INPUT_KEYS'));
+    next();
+});
+app.use((req, res, next) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.path.startsWith('/api/auth/')) {
+        try { require('./shared/security/emergency').assertExecutionAllowed(); } catch (error) { return next(error); }
+    }
+    next();
+});
 
 // ── Logging ───────────────────────────────────────────────────────────────────
 if (config.env !== 'test') {
-    app.use(morgan(config.env === 'production' ? 'combined' : 'dev'));
+    app.use(morgan(':method :status :response-time ms'));
 }
 
 // ── Static Files ──────────────────────────────────────────────────────────────
 // Serve uploaded files (deposit receipts, etc.) from /uploads
-app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
+const uploadStaticOptions = { setHeaders: (res, file) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    if (/\.(svg|pdf)$/i.test(file)) res.setHeader('Content-Disposition', 'attachment');
+} };
+for (const category of ['deposits', 'targets']) app.use(`/uploads/${category}`,
+    require('./shared/middlewares/authenticate'), require('./shared/security/privateUploads')(category),
+    express.static(path.join(__dirname, '..', 'uploads', category), uploadStaticOptions));
+// Separate public roots prevent normalized/encoded path aliases from reaching
+// private receipts through an unguarded catch-all static mount.
+for (const category of ['avatars', 'products', 'categories', 'payments', 'target-apps']) app.use(`/uploads/${category}`,
+    express.static(path.join(__dirname, '..', 'uploads', category), uploadStaticOptions));
 
 // ── Passport (OAuth strategies) ───────────────────────────────────────────────
 // Only initialize when Google credentials are configured.

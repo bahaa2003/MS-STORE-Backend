@@ -1,6 +1,6 @@
 'use strict';
 
-const axios = require('axios');
+const axios = require('../../../shared/security/supplierHttp');
 const crypto = require('crypto');
 const { BaseProviderAdapter } = require('./base.adapter');
 const {

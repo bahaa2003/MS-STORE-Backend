@@ -35,6 +35,25 @@ const config = require('../../config/config');
 const { authLimiter } = require('../../shared/middlewares/rateLimiter');
 
 const router = Router();
+router.use(async (req, res, next) => {
+    try {
+        await require('../../shared/security/securityEvent').write('AUTH_REQUEST', 'INTENT', { path: req.path, method: req.method });
+        res.once('finish', () => require('../../shared/security/securityEvent').write('AUTH_REQUEST', res.statusCode < 400 ? 'SUCCESS' : 'FAILURE', { path: req.path, status: res.statusCode }).catch(require('../../shared/security/securityEvent').failClosed));
+        next();
+    } catch (error) { next(error); }
+});
+const oauth = require('../../shared/security/oauthHandoff');
+router.post('/oauth/exchange', authLimiter, oauth.exchange);
+router.post(['/logout', '/sessions/revoke'], authenticate, async (req, res, next) => {
+    try {
+        const fields = { sessionVersion: require('node:crypto').randomUUID(), twoFactorOtp: null, twoFactorOtpExpires: null };
+        const update = { $set: fields };
+        if (req.path !== '/logout') { fields.apiToken = null; update.$unset = { apiTokenLookupHash: '' }; }
+        await require('../users/user.model').User.updateOne({ _id: req.user._id }, update);
+        await require('../../shared/security/securityEvent').write('AUTH_SESSIONS_REVOKED', 'SUCCESS', { logout: req.path === '/logout' });
+        res.json({ success: true });
+    } catch (error) { next(error); }
+});
 
 // ── Guard middleware: return 503 when Google credentials are not configured ───
 const requireGoogleConfig = (req, res, next) => {
@@ -101,10 +120,7 @@ router.post(
 router.get(
     '/google',
     requireGoogleConfig,
-    passport.authenticate('google', {
-        scope: ['profile', 'email'],
-        session: false,
-    })
+    authLimiter, oauth.start
 );
 
 /**
@@ -115,11 +131,12 @@ router.get(
 router.get(
     '/google/callback',
     requireGoogleConfig,
+    authLimiter, oauth.validateState,
     passport.authenticate('google', {
         session: false,
         failureRedirect: '/api/auth/google/failure',
     }),
-    authController.googleCallback
+    oauth.callback
 );
 
 /**
@@ -141,21 +158,21 @@ router.get('/google/failure', (req, res) => {
  * @desc   Send email OTP before enabling 2FA
  * @access Private (requires valid JWT)
  */
-router.post('/2fa/generate', authenticate, authController.generate2FA);
+router.post('/2fa/generate', authLimiter, authenticate, authController.generate2FA);
 
 /**
  * @route  POST /api/auth/2fa/enable
  * @desc   Confirm email OTP and activate 2FA for the authenticated user
  * @access Private (requires valid JWT)
  */
-router.post('/2fa/enable', authenticate, enable2FAValidation, validate, authController.enable2FA);
+router.post('/2fa/enable', authLimiter, authenticate, enable2FAValidation, validate, authController.enable2FA);
 
 /**
  * @route  POST /api/auth/2fa/disable
  * @desc   Deactivate 2FA (requires password)
  * @access Private (requires valid JWT)
  */
-router.post('/2fa/disable', authenticate, disable2FAValidation, validate, authController.disable2FA);
+router.post('/2fa/disable', authLimiter, authenticate, disable2FAValidation, validate, authController.disable2FA);
 
 /**
  * @route  POST /api/auth/verify-2fa

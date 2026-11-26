@@ -15,6 +15,7 @@ const router = Router();
 
 // All user routes require authentication
 router.use(authenticate);
+router.use('/:id', require('../../shared/security/accountAuthorization').customerTarget);
 
 // ── Customer: Self-service ────────────────────────────────────────────────────
 

@@ -143,6 +143,7 @@ const createTargetOrder = async ({
     screenshotProof,
     auditContext = null,
 }) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const [user, app] = await Promise.all([
         User.findById(userId).select('_id name email'),
         TargetApp.findOne({ _id: appId, isActive: true }),
@@ -210,6 +211,7 @@ const createTargetOrder = async ({
 };
 
 const approveTargetOrder = async (orderId, adminId, auditContext = null) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const existing = await TargetOrder.findById(orderId);
     if (!existing) throw new NotFoundError('TargetOrder');
 
@@ -275,6 +277,7 @@ const approveTargetOrder = async (orderId, adminId, auditContext = null) => {
 };
 
 const rejectTargetOrder = async (orderId, adminId, adminNotes = null, auditContext = null) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const existing = await TargetOrder.findById(orderId);
     if (!existing) throw new NotFoundError('TargetOrder');
 

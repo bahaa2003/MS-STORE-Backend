@@ -53,7 +53,7 @@ const DEFAULT_SETTINGS = [
     { key: 'orderTimeoutMinutes', value: 30, description: 'Minutes before a PROCESSING order is auto-failed' },
     { key: 'providerRetryLimit', value: 5, description: 'Max polling attempts before an order is forced FAILED' },
     { key: 'maintenanceMode', value: false, description: 'When true, new orders are blocked platform-wide' },
-    { key: 'maxWalletAdjustment', value: 10000, description: 'Maximum single manual wallet adjustment (admin)' },
+    { key: 'maxWalletAdjustment', value: 5000, description: 'Maximum single manual wallet adjustment (admin)' },
     { key: 'defaultPaginationLimit', value: 20, description: 'Default page size for list endpoints' },
     { key: 'paymentGroups', value: [], description: 'Dynamic payment methods grouped by category' },
     { key: 'paymentCountryAccounts', value: [], description: 'Country-specific payment accounts' },

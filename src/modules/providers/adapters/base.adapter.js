@@ -187,7 +187,9 @@ class BaseProviderAdapter {
             || this.provider.apiKey
             || this.provider.effectiveToken
             || null;
-        return token ? decryptCredential(token) : null;
+        if (!token) return null;
+        if (String(token).startsWith('enc:') || this.provider.$__) return decryptCredential(token, this.provider.baseUrl);
+        return token;
     }
 
     /**

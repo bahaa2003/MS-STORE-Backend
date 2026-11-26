@@ -221,15 +221,15 @@ const providerSchema = new mongoose.Schema(
  */
 providerSchema.virtual('effectiveToken').get(function () {
     const token = this.apiToken || this.apiKey || null;
-    return token ? decryptCredential(token) : null;
+    return token ? decryptCredential(token, this.baseUrl) : null;
 });
 
 const encryptProviderSecrets = function () {
     if (this.isModified('apiToken') && this.apiToken) {
-        this.apiToken = encryptCredential(this.apiToken);
+        this.apiToken = encryptCredential(this.apiToken, this.baseUrl);
     }
     if (this.isModified('apiKey') && this.apiKey) {
-        this.apiKey = encryptCredential(this.apiKey);
+        this.apiKey = encryptCredential(this.apiKey, this.baseUrl);
     }
 };
 
@@ -243,20 +243,23 @@ providerSchema.pre('save', function (next) {
             .replace(/^-+|-+$/g, '');
     }
     if (this.adapterType) this.adapterType = String(this.adapterType).trim().toLowerCase() || null;
+    if (this.isNew || this.isModified('baseUrl')) require('../../shared/security/supplierHttp').trustedDestination(this.baseUrl);
+    if (!this.isNew && this.isModified('baseUrl') && !(this.isModified('apiToken') || this.isModified('apiKey'))) throw new Error('Destination changes require replacement credentials.');
     encryptProviderSecrets.call(this);
     next();
 });
 
+const hasSensitiveUpdate = (value) => value && typeof value === 'object' && Object.entries(value).some(([key, nested]) =>
+    ['baseUrl', 'apiToken', 'apiKey'].includes(key.split('.')[0]) || hasSensitiveUpdate(nested));
+for (const operation of ['findOneAndUpdate', 'updateOne', 'updateMany', 'replaceOne', 'findOneAndReplace']) providerSchema.pre(operation, function (next) {
+    if (hasSensitiveUpdate(this.getUpdate())) throw new Error('Sensitive provider updates require document save and replacement credentials.');
+    next();
+});
 providerSchema.pre('findOneAndUpdate', function (next) {
     const update = this.getUpdate() || {};
     const target = update.$set || update;
+    if (['baseUrl', 'apiToken', 'apiKey'].some((key) => Object.prototype.hasOwnProperty.call(target, key))) throw new Error('Sensitive provider updates require document save and replacement credentials.');
 
-    if (Object.prototype.hasOwnProperty.call(target, 'apiToken') && target.apiToken) {
-        target.apiToken = encryptCredential(target.apiToken);
-    }
-    if (Object.prototype.hasOwnProperty.call(target, 'apiKey') && target.apiKey) {
-        target.apiKey = encryptCredential(target.apiKey);
-    }
     if (Object.prototype.hasOwnProperty.call(target, 'adapterType')) {
         target.adapterType = target.adapterType ? String(target.adapterType).trim().toLowerCase() : null;
     }
@@ -279,12 +282,12 @@ const stripProviderSecrets = (_doc, ret) => {
 };
 
 providerSchema.set('toJSON', {
-    virtuals: true,
+    virtuals: false,
     transform: stripProviderSecrets,
 });
 
 providerSchema.set('toObject', {
-    virtuals: true,
+    virtuals: false,
     transform: stripProviderSecrets,
 });
 
@@ -292,6 +295,11 @@ providerSchema.set('toObject', {
 
 providerSchema.index({ isActive: 1 });
 
+for (const operation of ['find', 'findOne', 'findOneAndUpdate']) {
+    providerSchema.post(operation, function redactLeanSecrets(result) {
+        if (this.mongooseOptions().lean) for (const row of (Array.isArray(result) ? result : [result])) if (row) stripProviderSecrets(null, row);
+    });
+}
 const Provider = mongoose.model('Provider', providerSchema);
 
 module.exports = { Provider };

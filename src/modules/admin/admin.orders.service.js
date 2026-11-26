@@ -139,61 +139,10 @@ const getOrderById = async (id) => {
  * @param {string} adminId
  */
 const retryOrder = async (orderId, adminId, auditContext = null) => {
-    const ctx = resolveAuditContext(adminId, auditContext);
-    const order = await Order.findById(orderId)
-        .populate({ path: 'productId', populate: { path: 'provider' } });
-
-    if (!order) throw new NotFoundError('Order');
-
-    assertGenericCoinRechargeManualReviewBlocked(order);
-
-    if (order.status !== ORDER_STATUS.FAILED) {
-        throw new BusinessRuleError(
-            `Only FAILED orders can be retried. Current status: ${order.status}`,
-            'INVALID_STATUS_FOR_RETRY'
-        );
-    }
-
-    if (String(order.providerCode || '').toLowerCase() === COIN_RECHARGE_PROVIDER_SLUG) {
-        throw new BusinessRuleError('Coin recharge sales are non-idempotent and cannot be re-placed. Resolve through manual review.', 'COIN_RECHARGE_RETRY_FORBIDDEN');
-    }
-
-    const providerDoc = order.productId?.provider;
-    if (!providerDoc) {
-        throw new BusinessRuleError('No provider linked to this order\'s product.', 'NO_PROVIDER');
-    }
-
-    const adapter = getProviderAdapter(providerDoc, { strict: true });
-    const externalProductId = order.providerProductId ?? order.externalProductId;
-    if (!externalProductId) {
-        throw new BusinessRuleError('Order has no externalProductId — cannot retry.', 'NO_EXTERNAL_ID');
-    }
-
-    // Place the order at the provider
-    const providerResult = await adapter.placeOrder({
-        productId: externalProductId,
-        quantity: order.quantity,
-        playerData: order.orderFieldsValues ?? {},
-    });
-
-    // Update order with new provider reference
-    order.status = ORDER_STATUS.PROCESSING;
-    order.providerOrderId = providerResult.orderId ?? order.providerOrderId;
-    order.retryCount = (order.retryCount ?? 0) + 1;
-    await order.save();
-
-    createAuditLog({
-        actorId: ctx.actorId,
-        actorRole: ctx.actorRole,
-        action: ADMIN_ACTIONS.ORDER_RETRIED,
-        entityType: ENTITY_TYPES.ORDER,
-        entityId: order._id,
-        metadata: { orderId, providerOrderId: order.providerOrderId, retryCount: order.retryCount },
-        ipAddress: ctx.ipAddress,
-        userAgent: ctx.userAgent,
-    });
-
-    return order;
+    require('../../shared/security/emergency').assertExecutionAllowed();
+    const order = await Order.findById(orderId);
+    if (order) assertGenericCoinRechargeManualReviewBlocked(order);
+    throw new BusinessRuleError('Supplier retry requires reconciled payment and supplier outcome; automatic re-placement is disabled.', 'RETRY_RECONCILIATION_REQUIRED');
 };
 
 // ─── Manual Refund ────────────────────────────────────────────────────────
@@ -215,6 +164,7 @@ const refundOrder = async (orderId, adminId, remains = 0, auditContext = null) =
     const ctx = resolveAuditContext(adminId, auditContext);
     const order = await Order.findById(orderId);
     if (!order) throw new NotFoundError('Order');
+    require('../../shared/security/financialReconciliation').assertRefundReconciled(order);
 
     assertGenericCoinRechargeManualReviewBlocked(order);
 

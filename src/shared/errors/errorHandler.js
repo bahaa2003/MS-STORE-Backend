@@ -87,7 +87,7 @@ const sendErrorProd = (err, res) => {
     }
 
     // Unknown programming error → don't leak details
-    console.error('💥 UNHANDLED ERROR:', err);
+    console.error('[ERROR] Unhandled application error', { name: err.name, code: err.code });
     return res.status(500).json({
         success: false,
         code: 'INTERNAL_SERVER_ERROR',
@@ -100,6 +100,7 @@ const sendErrorProd = (err, res) => {
  */
 const globalErrorHandler = (err, req, res, next) => {
     err.statusCode = err.statusCode || 500;
+    require('../security/securityEvent').write('REQUEST_REJECTED', 'FAILURE', { status: err.statusCode, code: err.code || err.name }).catch(require('../security/securityEvent').failClosed);
 
     let error = { ...err, message: err.message, stack: err.stack };
 

@@ -255,7 +255,11 @@ const userSchema = new mongoose.Schema(
             type: String,
             trim: true,
             default: null,
-            match: [/^https?:\/\//, 'webhookUrl must start with http:// or https://'],
+            validate: {
+                validator: (value) => value == null || value === ''
+                    || require('../../shared/security/webhookUrl').isValidWebhookUrl(value),
+                message: 'webhookUrl must be a public https:// URL without credentials',
+            },
         },
 
         // ── Currency ──────────────────────────────────────────────────────────
@@ -301,6 +305,46 @@ const userSchema = new mongoose.Schema(
 
 // ─── Indexes ────────────────────────────────────────────────────────────────
 // Note: email already has a unique index from unique:true in the field definition
+const financialFields = ['walletBalance', 'creditUsed', 'creditLimit'];
+userSchema.pre('save', function financialEmergency(next) {
+    if (financialFields.some((key) => this.isModified(key))) require('../../shared/security/emergency').assertExecutionAllowed();
+    next();
+});
+for (const operation of ['findOneAndUpdate', 'updateOne', 'updateMany']) {
+    userSchema.pre(operation, function financialEmergencyUpdate(next) {
+        const serialized = JSON.stringify(this.getUpdate() || {});
+        if (financialFields.some((key) => serialized.includes('"' + key + '"'))) require('../../shared/security/emergency').assertExecutionAllowed();
+        next();
+    });
+}
+userSchema.add({ sessionVersion: { type: String, default: '0' }, twoFactorAttempts: { type: Number, default: 0 },
+    apiTokenLookupHash: { type: String, select: false, index: true } });
+const sensitiveSessionFields = ['password', 'email', 'role', 'status', 'permissions', 'isTwoFactorEnabled', 'isApiEnabled', 'deletedAt'];
+userSchema.pre('save', function revokeSensitiveSessions(next) {
+    if (!this.isNew && sensitiveSessionFields.some((key) => this.isModified(key))) {
+        this.sessionVersion = require('node:crypto').randomUUID();
+        if (['password', 'role', 'status', 'isTwoFactorEnabled'].some((key) => this.isModified(key))) { this.apiToken = null; this.apiTokenLookupHash = undefined; }
+    }
+    next();
+});
+for (const operation of ['findOneAndUpdate', 'updateOne', 'updateMany']) {
+    userSchema.pre(operation, function revokeUpdatedSessions(next) {
+        const update = this.getUpdate();
+        if (Array.isArray(update)) {
+            if (sensitiveSessionFields.some((key) => JSON.stringify(update).includes(JSON.stringify(key)))) throw new Error('Identity pipeline updates are prohibited.');
+            return next();
+        }
+        if (update && Object.prototype.hasOwnProperty.call(update.$set || update, 'password')) throw new Error('Password changes require document save.');
+        const hasIdentityUpdate = (value) => value && typeof value === 'object' && Object.entries(value).some(([key, nested]) => sensitiveSessionFields.includes(key.split('.')[0]) || hasIdentityUpdate(nested));
+        if (update?.$rename) throw new Error('Identity field renaming is prohibited.');
+        if (hasIdentityUpdate(update)) {
+            update.$set = { ...(update.$set || {}), apiToken: null, sessionVersion: require('node:crypto').randomUUID() };
+            update.$unset = { ...(update.$unset || {}), apiTokenLookupHash: '' };
+            this.setUpdate(update);
+        }
+        next();
+    });
+}
 userSchema.index({ role: 1 });
 userSchema.index({ groupId: 1 });
 userSchema.index({ deletedAt: 1 }, { sparse: true });  // fast filter for non-deleted users
@@ -345,6 +389,7 @@ userSchema.pre('save', async function hashApiToken(next) {
     if (!this.apiToken || !this.isModified('apiToken')) return next();
     if (/^\$2[aby]\$\d{2}\$/.test(this.apiToken)) return next();
     try {
+        this.apiTokenLookupHash = require('node:crypto').createHash('sha256').update(String(this.apiToken)).digest('hex');
         this.apiToken = await bcrypt.hash(this.apiToken, config.bcrypt.rounds);
         next();
     } catch (error) {
@@ -371,6 +416,7 @@ userSchema.methods.toSafeObject = function () {
     delete obj.twoFactorOtp;
     delete obj.twoFactorOtpExpires;
     delete obj.apiToken;
+    delete obj.apiTokenLookupHash;
     delete obj.apiSecret;
     return obj;
 };

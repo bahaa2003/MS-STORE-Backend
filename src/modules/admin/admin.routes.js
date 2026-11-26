@@ -117,6 +117,43 @@ const adminOnly = authorize('ADMIN');
 // ─── Auth guard — applied to every route in this router ──────────────────────
 router.use(authenticate);
 router.use(authorize('ADMIN', 'SUPERVISOR'));
+router.use('/users/:id', require('../../shared/security/accountAuthorization').customerTarget);
+router.use(['/providers', '/audit', '/settings', '/wallets'], require('../../shared/security/accountAuthorization').recent);
+// Durable operation lookup is scoped to the authenticated administrator.
+router.get('/wallet-operations', requirePermission('MANAGE_WALLET'), async (req, res, next) => {
+    try {
+        require('../../shared/security/privileged').recent(req);
+        const { Intent, Adjustment, describeOperation } = require('../../shared/security/adminWalletAdjustment');
+        const intents = await Intent.find({ actor: req.user._id }).sort({ createdAt: -1 }).limit(100).lean();
+        const settled = await Adjustment.find({ actor: req.user._id, key: { $in: intents.map(intent => intent.key) } }).lean();
+        const committed = new Map(settled.map(record => [record.key, record]));
+        res.set('Cache-Control', 'no-store');
+        res.json({ success: true, data: intents.map(intent => ({ key: intent.key, userId: intent.userId, mode: intent.mode, amount: intent.amount,
+            createdAt: intent.createdAt, ...describeOperation(intent, committed.get(intent.key)) })) });
+    } catch (error) { next(error); }
+});
+router.get('/wallet-operations/:key', requirePermission('MANAGE_WALLET'), async (req, res, next) => {
+    try {
+        require('../../shared/security/privileged').recent(req);
+        const { Intent, Adjustment, describeOperation } = require('../../shared/security/adminWalletAdjustment');
+        const record = await Adjustment.findOne({ actor: req.user._id, key: req.params.key });
+        const intent = record ? null : await Intent.findOne({ actor: req.user._id, key: req.params.key });
+        res.set('Cache-Control', 'no-store');
+        res.json({ success: true, data: describeOperation(intent, record) });
+    } catch (error) { next(error); }
+});
+
+router.post('/users/:id/revoke-sessions', authorize('ADMIN'), async (req, res, next) => {
+    try {
+        const { User } = require('../users/user.model');
+        const result = await User.updateOne({ _id: req.params.id }, { $set: {
+            sessionVersion: require('node:crypto').randomUUID(), apiToken: null, twoFactorOtp: null, twoFactorOtpExpires: null,
+        }, $unset: { apiTokenLookupHash: '' } });
+        if (!result.matchedCount) throw new (require('../../shared/errors/AppError').NotFoundError)('User');
+        await require('../../shared/security/securityEvent').write('ADMIN_SESSIONS_REVOKED', 'SUCCESS', { targetUserId: req.params.id });
+        res.json({ success: true });
+    } catch (error) { next(error); }
+});
 
 const attachTargetAppImage = (req, _res, next) => {
     if (req.file) {
@@ -129,8 +166,8 @@ const attachTargetAppImage = (req, _res, next) => {
 // DASHBOARD STATISTICS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-router.get('/dashboard/stats', statsCtrl.getDashboardStats);
-router.get('/stats', statsCtrl.getDashboardStats);
+router.get('/dashboard/stats', adminOnly, statsCtrl.getDashboardStats);
+router.get('/stats', adminOnly, statsCtrl.getDashboardStats);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // USERS
@@ -276,7 +313,7 @@ router.post('/currencies', adminOnly, validateBody(schemas.createCurrency), catc
 // GROUPS  (thin proxy — full controller lives in groups module)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-router.get('/groups', catchAsync(async (req, res) => {
+router.get('/groups', requirePermission('MANAGE_GROUPS'), catchAsync(async (req, res) => {
     const groups = await groupSvc.listGroups({ includeInactive: true });
     sendSuccess(res, { groups }, 'Groups retrieved');
 }));

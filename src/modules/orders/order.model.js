@@ -285,6 +285,9 @@ const orderSchema = new mongoose.Schema(
             default: null,
         },
 
+        providerDispatchStartedAt: { type: Date, default: null },
+        providerDispatchReference: { type: String, default: null },
+
         providerOutcome: {
             type: String,
             enum: ['definite', 'processing', 'uncertain'],
@@ -459,6 +462,12 @@ orderSchema.index(
     { name: 'processing_orders_claim_v1' }
 );
 
+for (const operation of ['save', 'findOneAndUpdate', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'insertMany']) {
+    orderSchema.pre(operation, function emergencyGuard(next) {
+        require('../../shared/security/emergency').assertExecutionAllowed();
+        next();
+    });
+}
 const Order = mongoose.model('Order', orderSchema);
 
 module.exports = { Order, ORDER_STATUS, ORDER_EXECUTION_TYPES, MAX_RETRY_COUNT };

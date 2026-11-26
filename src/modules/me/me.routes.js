@@ -54,7 +54,9 @@ router.post('/api-token', me.generateApiToken);
 router.patch('/api-settings', [
     body('whitelistIps').optional().isArray().withMessage('whitelistIps must be an array'),
     body('whitelistIps.*').optional().isString().trim().isLength({ max: 100 }),
-    body('webhookUrl').optional({ nullable: true }).isURL().withMessage('webhookUrl must be a valid URL'),
+    body('webhookUrl').optional({ nullable: true }).custom((value) => value === null || value === ''
+        || require('../../shared/security/webhookUrl').isValidWebhookUrl(value))
+        .withMessage('webhookUrl must be a public https:// URL without credentials'),
 ], validate, me.updateApiSettings);
 
 // ─── Wallet ───────────────────────────────────────────────────────────────────

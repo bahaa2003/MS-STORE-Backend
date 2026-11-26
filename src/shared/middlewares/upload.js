@@ -40,11 +40,10 @@ const IMAGE_MIME_TYPES = new Set([
     'image/png',
     'image/webp',
     'image/gif',
-    'image/svg+xml',
     'image/bmp',
 ]);
 
-const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg', '.bmp']);
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']);
 
 /** Deposits also accept PDFs */
 const DEPOSIT_MIME_TYPES = new Set([...IMAGE_MIME_TYPES, 'application/pdf']);
@@ -59,6 +58,7 @@ const DEPOSIT_EXTENSIONS = new Set([...IMAGE_EXTENSIONS, '.pdf']);
  * @returns {multer.Multer} A multer instance ready to use as middleware
  */
 const createUpload = (category) => {
+    if (!['avatars', 'products', 'categories', 'payments', 'deposits', 'targets', 'target-apps'].includes(category)) throw new Error('Invalid upload category.');
     const uploadDir = path.join(UPLOADS_ROOT, category);
 
     // Ensure directory exists
@@ -87,8 +87,8 @@ const createUpload = (category) => {
 
         if (!mimeOk || !extOk) {
             const accepted = isDeposit
-                ? 'JPG, JPEG, PNG, WebP, GIF, SVG, BMP, and PDF'
-                : 'JPG, JPEG, PNG, WebP, GIF, SVG, and BMP';
+                ? 'JPG, JPEG, PNG, WebP, GIF, BMP, and PDF'
+                : 'JPG, JPEG, PNG, WebP, GIF, and BMP';
             return cb(
                 new BusinessRuleError(
                     `Only ${accepted} files are accepted.`,
@@ -99,8 +99,17 @@ const createUpload = (category) => {
         cb(null, true);
     };
 
+    const checkedStorage = {
+        _handleFile: (req, file, cb) => storage._handleFile(req, file, (error, info) => {
+            if (error) return cb(error);
+            require('../security/uploadContent').validateUploadContent({ ...file, ...info }).then(() => cb(null, info), (validationError) => {
+                storage._removeFile(req, info, (cleanupError) => cb(cleanupError || validationError));
+            });
+        }),
+        _removeFile: (req, file, cb) => storage._removeFile(req, file, cb),
+    };
     return multer({
-        storage,
+        storage: checkedStorage,
         fileFilter,
         limits: {
             fileSize: MAX_FILE_SIZE,

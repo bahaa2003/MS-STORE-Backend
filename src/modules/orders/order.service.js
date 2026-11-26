@@ -43,6 +43,7 @@ const isTransactionUnsupportedError = (err) => {
 };
 
 const shouldUseOrderTransactions = () => {
+    if (process.env.NODE_ENV === 'production') return true;
     const override = String(process.env.ORDER_CREATION_TRANSACTIONS || '').trim().toLowerCase();
     if (['false', '0', 'off', 'no'].includes(override)) return false;
     if (['true', '1', 'on', 'yes'].includes(override)) return true;
@@ -503,6 +504,7 @@ const createOrder = async ({
     customInputs = null,
     provider = null,   // ← injected; null = auto-resolve from factory
 }) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
     const normalizedOrderInput = normalizeOrderInputPayload(orderFieldsValues, customInputs);
 
@@ -898,6 +900,8 @@ const _attemptCreateOrder = async (
 
         // ── 8. Commit ──────────────────────────────────────────────────────────
         if (session) {
+            await require('../../shared/security/securityEvent').write('ORDER_PLACED', 'SUCCESS', { orderId: String(order._id), userId: String(userId) }, session);
+            require('../../shared/security/emergency').assertExecutionAllowed();
             await session.commitTransaction();
         }
 
@@ -986,7 +990,7 @@ const _attemptCreateOrder = async (
     } catch (err) {
         await abortTransactionQuietly(session);
 
-        if (session && isTransactionUnsupportedError(err)) {
+        if (session && isTransactionUnsupportedError(err) && process.env.NODE_ENV !== 'production') {
             endSessionQuietly(session);
             console.warn('[Order] MongoDB transactions are unavailable; retrying order creation without a session.');
             return _attemptCreateOrder(
@@ -1031,6 +1035,7 @@ const _attemptCreateOrder = async (
  *   Guard 2 — timestamp check: order.refundedAt !== null  → already refunded
  */
 const markOrderAsFailed = async (orderId, auditContext = null) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     let session = null;
     try {
         session = await mongoose.startSession();
@@ -1039,6 +1044,7 @@ const markOrderAsFailed = async (orderId, auditContext = null) => {
             writeConcern: { w: 'majority' },
         });
     } catch (_sessionErr) {
+        if (process.env.NODE_ENV === 'production') throw _sessionErr;
         // Standalone MongoDB — transactions unavailable, proceed without session.
         session = null;
     }
@@ -1048,6 +1054,7 @@ const markOrderAsFailed = async (orderId, auditContext = null) => {
             ? await Order.findById(orderId).session(session)
             : await Order.findById(orderId);
         if (!order) throw new NotFoundError('Order');
+        require('../../shared/security/financialReconciliation').assertRefundReconciled(order);
 
         if (order.status === ORDER_STATUS.FAILED) {
             throw new BusinessRuleError(
@@ -1183,6 +1190,7 @@ const markOrderAsFailed = async (orderId, auditContext = null) => {
  * @returns {Promise<Order>}
  */
 const processOrderRefund = async (orderId, remains = 0, auditContext = null) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     let session = null;
     try {
         session = await mongoose.startSession();
@@ -1191,6 +1199,7 @@ const processOrderRefund = async (orderId, remains = 0, auditContext = null) => 
             writeConcern: { w: 'majority' },
         });
     } catch (_sessionErr) {
+        if (process.env.NODE_ENV === 'production') throw _sessionErr;
         // Standalone MongoDB — transactions unavailable, proceed without session.
         session = null;
     }
@@ -1200,6 +1209,7 @@ const processOrderRefund = async (orderId, remains = 0, auditContext = null) => 
             ? await Order.findById(orderId).session(session)
             : await Order.findById(orderId);
         if (!order) throw new NotFoundError('Order');
+        require('../../shared/security/financialReconciliation').assertRefundReconciled(order);
 
         // ── Idempotency guard ────────────────────────────────────────────────
         if (order.refunded === true) {
@@ -1321,6 +1331,7 @@ const processOrderRefund = async (orderId, remains = 0, auditContext = null) => 
 // ─────────────────────────────────────────────────────────────────────────────
 
 const markOrderAsCompleted = async (orderId, auditContext = null) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const order = await Order.findById(orderId);
     if (!order) throw new NotFoundError('Order');
 

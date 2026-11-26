@@ -9,6 +9,7 @@ const router = Router();
 
 // All audit routes: authenticated + ADMIN only
 router.use(authenticate, authorize('ADMIN'));
+router.use(require('../../shared/security/accountAuthorization').recent);
 
 /**
  * @route  GET /api/audit/entity/:type/:id

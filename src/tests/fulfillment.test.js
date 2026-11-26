@@ -58,6 +58,7 @@ const makeOrderDoc = async (userId, overrides = {}) => {
         quantity: 1,
         unitPrice: 50,
         totalPrice: 50,
+        usdAmount: 50,
         basePriceSnapshot: 50,
         markupPercentageSnapshot: 0,
         finalPriceCharged: 50,

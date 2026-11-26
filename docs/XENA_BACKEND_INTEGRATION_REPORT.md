@@ -1,3 +1,5 @@
+> Historical integration report: its credential encryption configuration is superseded by SECURITY_REMEDIATION_REPORT.md and SECURITY_DEPLOYMENT_RUNBOOK.md. JWT-derived encryption and legacy key aliases are no longer accepted. Preserve this report as historical context.
+
 # Xena Recharge Backend Integration Report
 
 Date: 2026-07-23

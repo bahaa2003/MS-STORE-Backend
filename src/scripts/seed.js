@@ -20,6 +20,9 @@ const { WalletTransaction } = require('../modules/wallet/walletTransaction.model
 const { Order } = require('../modules/orders/order.model');
 const { TargetApp } = require('../modules/targets/target.model');
 
+if (config.env === 'production') throw new Error('Development seeding is forbidden in production.');
+for (const key of ['SEED_ADMIN_PASSWORD', 'SEED_SUPERVISOR_PASSWORD', 'SEED_CUSTOMER_PASSWORD']) if (!process.env[key] || process.env[key].length < 12) throw new Error('Explicit strong seed passwords are required.');
+
 const CLEAR_FLAG = process.argv.includes('--clear');
 
 const seed = async () => {
@@ -68,13 +71,13 @@ const seed = async () => {
             admin = await User.create({
                 name: 'Platform Admin',
                 email: 'admin@platform.com',
-                password: 'Admin@1234',
+                password: process.env.SEED_ADMIN_PASSWORD,
                 role: ROLES.ADMIN,
                 groupId: standardGroup._id,
                 walletBalance: 0,
                 creditLimit: 0,
             });
-            console.log('Admin created: admin@platform.com / Admin@1234');
+            console.log('Seed account created.');
         } else {
             admin = adminExists;
             console.log(`Admin already exists (id: ${admin._id})`);
@@ -88,7 +91,7 @@ const seed = async () => {
             supervisor = await User.create({
                 name: 'Operations Supervisor',
                 email: 'supervisor@platform.com',
-                password: 'Supervisor@1234',
+                password: process.env.SEED_SUPERVISOR_PASSWORD,
                 role: ROLES.SUPERVISOR,
                 status: USER_STATUS.ACTIVE,
                 verified: true,
@@ -97,7 +100,7 @@ const seed = async () => {
                 walletBalance: 0,
                 creditLimit: 0,
             });
-            console.log('Supervisor created: supervisor@platform.com / Supervisor@1234');
+            console.log('Seed account created.');
         } else {
             supervisor = supervisorExists;
             supervisor.role = ROLES.SUPERVISOR;
@@ -117,13 +120,13 @@ const seed = async () => {
             customer = await User.create({
                 name: 'Test Customer',
                 email: 'customer@platform.com',
-                password: 'Customer@1234',
+                password: process.env.SEED_CUSTOMER_PASSWORD,
                 role: ROLES.CUSTOMER,
                 groupId: standardGroup._id,
                 walletBalance: 500,
                 creditLimit: 200,
             });
-            console.log('Customer created: customer@platform.com / Customer@1234');
+            console.log('Seed account created.');
             console.log('   walletBalance: $500 | creditLimit: $200 | group: Standard');
         } else {
             customer = customerExists;

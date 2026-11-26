@@ -83,6 +83,8 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+    // Explicit reset of this disposable test worker after fault-injection cases.
+    process.env.FINANCIAL_EMERGENCY_MODE = 'false';
     await clearCollections();
 });
 
@@ -237,6 +239,7 @@ describe('[2] Write correctness', () => {
         await expect(
             createAuditLog(basePayload({ action: 'TOTALLY_INVALID_ACTION_XYZ' }))
         ).resolves.toBeUndefined();
+        expect(require('../shared/security/emergency').isFrozen()).toBe(true);
 
         // No log should have been written
         await flushAudit();
@@ -248,6 +251,7 @@ describe('[2] Write correctness', () => {
         await expect(
             createAuditLog(basePayload({ entityType: 'INVALID_ENTITY_TYPE' }))
         ).resolves.toBeUndefined();
+        expect(require('../shared/security/emergency').isFrozen()).toBe(true);
 
         await flushAudit();
         const count = await AuditLog.countDocuments({});

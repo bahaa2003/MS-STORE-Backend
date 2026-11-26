@@ -41,22 +41,21 @@ const { USER_ACTIONS, ENTITY_TYPES, ACTOR_ROLES } = require('../audit/audit.cons
 // ─── Private Helpers ──────────────────────────────────────────────────────────
 
 const TWO_FACTOR_OTP_EXPIRY_MS = 5 * 60 * 1000;
+const recordMfaEvent = async (user, outcome) => {
+    const context = require('../../shared/security/requestContext').current();
+    if (context) context.actor = user;
+    await require('../../shared/security/securityEvent').write('MFA_CHALLENGE', outcome, { userId: user._id });
+};
 
 /** Sign full-session JWT for a user. */
-const signToken = (userId, role) =>
-    jwt.sign({ id: userId, role }, config.jwt.secret, {
-        expiresIn: config.jwt.expiresIn,
-    });
+const signToken = async (user, mfaVerified = false) => require('../../shared/security/tokens').sign(user, 'access', { mfaVerified });
 
 /**
  * Sign a short-lived temporary JWT for 2FA-pending sessions.
  * This token CANNOT be used to access authenticated routes —
  * the authenticate middleware rejects tokens with purpose '2fa-pending'.
  */
-const signTempToken = (userId) =>
-    jwt.sign({ id: userId, purpose: '2fa-pending' }, config.jwt.secret, {
-        expiresIn: '5m',
-    });
+const signTempToken = async (user) => require('../../shared/security/tokens').sign(user, '2fa-pending');
 
 /**
  * Generate a cryptographically random token and its SHA-256 hash.
@@ -242,11 +241,12 @@ const login = async ({ email, password }) => {
     }
 
     // ── Gate 4: Two-Factor Authentication ─────────────────────────────────────
-    if (user.isTwoFactorEnabled) {
+    if (require('../../shared/security/tokens').requiresMfa(user)) {
         const plainOtp = _generateTwoFactorOtp();
-        const tempToken = signTempToken(user._id);
+        const tempToken = await signTempToken(user);
 
-        user.twoFactorOtp = _hashOtp(plainOtp);
+        user.twoFactorAttempts = 0;
+    user.twoFactorOtp = _hashOtp(plainOtp);
         user.twoFactorOtpExpires = new Date(Date.now() + TWO_FACTOR_OTP_EXPIRY_MS);
         await user.save();
 
@@ -261,11 +261,14 @@ const login = async ({ email, password }) => {
             metadata: { email: user.email, twoFactorPending: true },
         });
 
+        await recordMfaEvent(user, 'ISSUED');
         return { requires2FA: true, tempToken, email: user.email };
     }
 
     // ── 5. Issue full JWT ──────────────────────────────────────────────────────
-    const token = signToken(user._id, user.role);
+    const context = require('../../shared/security/requestContext').current();
+    if (context) context.actor = user;
+    const token = await signToken(user);
 
     createAuditLog({
         actorId: user._id,
@@ -366,7 +369,8 @@ const resendVerification = async (email) => {
  * @param {Object} user  — User document from Passport strategy
  * @returns {{ token: string, user: Object, message?: string }}
  */
-const loginWithGoogle = (user) => {
+const loginWithGoogle = async (user) => {
+    if (user.deletedAt) throw new AuthenticationError('Account is not available.');
     if (user.status === USER_STATUS.PENDING) {
         // Return a token-less response so the frontend can show the approval message.
         // Some frontends prefer a token even for pending users; adjust as needed.
@@ -383,7 +387,19 @@ const loginWithGoogle = (user) => {
         );
     }
 
-    const token = signToken(user._id, user.role);
+    if (require('../../shared/security/tokens').requiresMfa(user)) {
+        const plainOtp = _generateTwoFactorOtp();
+        user.twoFactorAttempts = 0;
+    user.twoFactorOtp = _hashOtp(plainOtp);
+        user.twoFactorOtpExpires = new Date(Date.now() + TWO_FACTOR_OTP_EXPIRY_MS);
+        await user.save();
+        await emailService.sendTwoFactorOtpEmail(user, plainOtp);
+        await recordMfaEvent(user, 'ISSUED');
+        return { requires2FA: true, tempToken: await signTempToken(user), email: user.email };
+    }
+    const context = require('../../shared/security/requestContext').current();
+    if (context) context.actor = user;
+    const token = await signToken(user);
 
     createAuditLog({
         actorId: user._id,
@@ -417,6 +433,7 @@ const generate2FASecret = async (userId) => {
     }
 
     const plainOtp = _generateTwoFactorOtp();
+    user.twoFactorAttempts = 0;
     user.twoFactorOtp = _hashOtp(plainOtp);
     user.twoFactorOtpExpires = new Date(Date.now() + TWO_FACTOR_OTP_EXPIRY_MS);
     await user.save();
@@ -459,19 +476,22 @@ const enable2FA = async (userId, code) => {
         );
     }
 
+    if (user.twoFactorAttempts >= 5) throw new AuthenticationError('2FA setup challenge is locked. Please request a new code.');
     const isValid = _safeCompareHash(
         _hashOtp(String(code).trim()),
         user.twoFactorOtp
     );
 
     if (!isValid) {
+        await User.updateOne({ _id: user._id, twoFactorOtp: user.twoFactorOtp }, { $inc: { twoFactorAttempts: 1 } });
         throw new AuthenticationError('Invalid 2FA setup code. Please try again.');
     }
 
-    user.isTwoFactorEnabled = true;
-    user.twoFactorOtp = null;
-    user.twoFactorOtpExpires = null;
-    await user.save();
+    const enabled = await User.findOneAndUpdate({ _id: user._id, status: USER_STATUS.ACTIVE,
+        sessionVersion: user.sessionVersion, isTwoFactorEnabled: false, twoFactorOtp: user.twoFactorOtp,
+        twoFactorOtpExpires: { $gt: new Date() }, twoFactorAttempts: { $lt: 5 } },
+        { $set: { isTwoFactorEnabled: true, twoFactorOtp: null, twoFactorOtpExpires: null } }, { new: true });
+    if (!enabled) throw new AuthenticationError('2FA setup challenge already consumed or revoked.');
 
     createAuditLog({
         actorId: user._id,
@@ -496,6 +516,8 @@ const enable2FA = async (userId, code) => {
 const disable2FA = async (userId, { password } = {}) => {
     const user = await User.findById(userId).select('+password');
     if (!user) throw new NotFoundError('User');
+
+    if (['ADMIN', 'SUPERVISOR'].includes(user.role)) throw new BusinessRuleError('MFA is mandatory for privileged accounts.', 'MFA_REQUIRED');
 
     if (!user.isTwoFactorEnabled) {
         throw new BusinessRuleError(
@@ -547,7 +569,7 @@ const verify2FA = async (tempToken, code) => {
     // 1. Verify the temp token
     let decoded;
     try {
-        decoded = jwt.verify(tempToken, config.jwt.secret);
+        decoded = require('../../shared/security/tokens').verify(tempToken, '2fa-pending');
     } catch (err) {
         if (err.name === 'TokenExpiredError') {
             throw new AuthenticationError(
@@ -572,7 +594,8 @@ const verify2FA = async (tempToken, code) => {
         throw new AuthenticationError('Your account is not active. Contact an administrator.');
     }
 
-    if (!user.isTwoFactorEnabled) {
+    require('../../shared/security/tokens').validateUser(decoded, user);
+    if (!require('../../shared/security/tokens').requiresMfa(user)) {
         throw new AuthenticationError('2FA is not enabled for this account.');
     }
 
@@ -590,6 +613,7 @@ const verify2FA = async (tempToken, code) => {
         );
     }
 
+    if (user.twoFactorAttempts >= 5) throw new AuthenticationError('2FA challenge is locked. Please log in again.');
     // 3. Verify email OTP code
     const isValid = _safeCompareHash(
         _hashOtp(String(code).trim()),
@@ -597,15 +621,21 @@ const verify2FA = async (tempToken, code) => {
     );
 
     if (!isValid) {
+        await User.updateOne({ _id: user._id, twoFactorOtp: user.twoFactorOtp }, { $inc: { twoFactorAttempts: 1 } });
+        await recordMfaEvent(user, 'REJECTED');
         throw new AuthenticationError('Invalid 2FA code. Please try again.');
     }
 
-    user.twoFactorOtp = null;
-    user.twoFactorOtpExpires = null;
-    await user.save();
+    const consumed = await User.findOneAndUpdate({ _id: user._id, sessionVersion: user.sessionVersion,
+        twoFactorOtp: user.twoFactorOtp, twoFactorOtpExpires: { $gt: new Date() }, twoFactorAttempts: { $lt: 5 }, status: 'ACTIVE' },
+        { $set: { twoFactorOtp: null, twoFactorOtpExpires: null, ...(!user.isTwoFactorEnabled ? { isTwoFactorEnabled: true } : {}) } }, { new: true });
+    if (!consumed) throw new AuthenticationError('2FA challenge already consumed or revoked.');
+    await recordMfaEvent(user, 'VERIFIED');
 
     // 4. Issue full JWT
-    const fullToken = signToken(user._id, user.role);
+    const context = require('../../shared/security/requestContext').current();
+    if (context) context.actor = user;
+    const fullToken = await signToken(consumed, true);
 
     createAuditLog({
         actorId: user._id,
@@ -616,12 +646,12 @@ const verify2FA = async (tempToken, code) => {
         metadata: { email: user.email, twoFactorVerified: true },
     });
 
-    return { token: fullToken, user: user.toSafeObject() };
+    return { token: fullToken, user: consumed.toSafeObject() };
 };
 
 module.exports = {
     register,
-    login,
+    login: require('../../shared/utils/accountLoginLimit').guard(login),
     verifyEmail,
     resendVerification,
     loginWithGoogle,

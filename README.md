@@ -1,3 +1,5 @@
+> Security recovery: read SECURITY_INCIDENT_AUDIT.md, SECURITY_REMEDIATION_REPORT.md, SECURITY_TEST_REPORT.md and SECURITY_DEPLOYMENT_RUNBOOK.md before using this backend. Historical setup examples do not authorize production recovery. Supplier credentials now require independent versioned keys and trusted origins.
+
 # Digital Products Platform
 
 A production-grade **Node.js + Express + MongoDB** backend platform for selling digital products (top-ups, subscriptions, game credits, etc.) through multiple external providers. The system supports multi-currency wallets, group-based pricing, dynamic per-product order forms, and a fully automated fulfillment engine.
@@ -633,8 +635,8 @@ NODE_ENV=development
 PORT=3000
 MONGO_URI=mongodb://localhost:27017/digital_products_platform
 
-JWT_SECRET=your_super_secret_key
-JWT_EXPIRES_IN=7d
+JWT_SECRET=
+JWT_EXPIRES_IN=15m
 BCRYPT_ROUNDS=12
 
 # ── Provider credentials ──────────────────────────────────

@@ -43,6 +43,7 @@ if (config.google.clientId && config.google.clientSecret) {
                     const email = (profile.emails?.[0]?.value ?? '').toLowerCase();
                     const name = profile.displayName || email.split('@')[0];
 
+                    if (profile._json?.email_verified !== true) return done(new Error('Verified Google email required.'));
                     if (!email) {
                         return done(new Error('Google account has no accessible email address.'));
                     }
@@ -57,13 +58,7 @@ if (config.google.clientId && config.google.clientSecret) {
                     // ── 2. Try find by email (link existing account) ───────────────
                     user = await User.findOne({ email });
 
-                    if (user) {
-                        // Link the Google profile to the existing account
-                        user.googleId = googleId;
-                        user.verified = true;   // email already confirmed via Google
-                        await user.save();
-                        return done(null, user);
-                    }
+                    if (user) return done(new Error('Use the existing sign-in method; explicit account linking is required.'));
 
                     // ── 3. Create brand-new user ───────────────────────────────────
                     const group = await getHighestPercentageGroup();

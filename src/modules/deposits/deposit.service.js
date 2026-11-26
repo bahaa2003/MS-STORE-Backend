@@ -156,6 +156,7 @@ const createDepositRequest = async ({
     senderDetails = null,
     auditContext = null,
 }) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     // Confirm user exists (belt-and-suspenders — middleware already checks ACTIVE)
     const user = await User.findById(userId).select('_id name email role');
     if (!user) throw new NotFoundError('User');
@@ -226,148 +227,53 @@ const createDepositRequest = async ({
  * @returns {Promise<DepositRequest>}
  */
 const approveDeposit = async (depositId, adminId, adminOverrides = {}, auditContext = null) => {
-    // Pre-read to give clear error messages if status is already wrong
-    const existing = await DepositRequest.findById(depositId);
-    if (!existing) throw new NotFoundError('DepositRequest');
-
-    if (existing.status === DEPOSIT_STATUS.APPROVED) {
-        throw new BusinessRuleError(
-            'This deposit request has already been approved.',
-            'DEPOSIT_ALREADY_APPROVED'
-        );
-    }
-    if (existing.status === DEPOSIT_STATUS.REJECTED) {
-        throw new BusinessRuleError(
-            'A rejected deposit cannot be approved. Create a new request.',
-            'DEPOSIT_ALREADY_REJECTED'
-        );
-    }
-
-    // ── Resolve final amount & currency (admin overrides take priority) ────
-    const finalAmount = Number(parseFloat(
-        adminOverrides.amount ?? existing.requestedAmount
-    ).toFixed(2));
-    const finalCurrency = (
-        adminOverrides.currency || existing.currency || 'USD'
-    ).toUpperCase();
-
-    if (finalAmount <= 0) {
-        throw new BusinessRuleError('Deposit amount must be greater than zero.', 'INVALID_AMOUNT');
-    }
-
-    // ── Atomic compare-and-swap on { _id, status: PENDING } ──────────────
-    const $setFields = {
-        status: DEPOSIT_STATUS.APPROVED,
-        reviewedBy: adminId,
-        reviewedAt: new Date(),
-    };
-
-    // Persist admin overrides on the deposit document if provided
-    if (adminOverrides.amount != null) {
-        $setFields.requestedAmount = finalAmount;
-    }
-    if (adminOverrides.currency) {
-        $setFields.currency = finalCurrency;
-    }
-    if (adminOverrides.adminNotes) {
-        $setFields.adminNotes = String(adminOverrides.adminNotes).trim();
-    }
-
-    const updated = await DepositRequest.findOneAndUpdate(
-        { _id: depositId, status: DEPOSIT_STATUS.PENDING },
-        { $set: $setFields },
-        { new: true }
-    );
-
-    if (!updated) {
-        throw new BusinessRuleError(
-            'This deposit request has already been approved.',
-            'DEPOSIT_ALREADY_APPROVED'
-        );
-    }
-
-    // ── Determine the wallet credit amount (smart cross-currency) ─────────
-    // walletBalance is stored in the user's local currency.
-    //
-    // Case 1 (same currency): Deposit SAR, wallet SAR → credit exact amount.
-    // Case 2 (cross-currency): Deposit EGP, wallet SAR → EGP → USD → SAR.
-    const userDoc = await User.findById(updated.userId).select('currency');
-    const walletCurrency = (userDoc?.currency ?? 'USD').toUpperCase();
-
-    let walletCreditAmount;
-    let conversionNote;
-
-    if (finalCurrency === walletCurrency) {
-        // Same currency — direct credit, no conversion loss
-        walletCreditAmount = finalAmount;
-        conversionNote = `${finalAmount} ${finalCurrency} (direct, no conversion)`;
-    } else {
-        // Cross-currency: finalCurrency → USD → walletCurrency
-        const { getConversionRate } = require('../../services/currencyConverter.service');
-        const fromRate = await getConversionRate(finalCurrency);   // e.g. EGP → 1 USD = 50 EGP  → rate=50
-        const toRate   = await getConversionRate(walletCurrency);  // e.g. SAR → 1 USD = 3.75 SAR → rate=3.75
-
-        const amountInUsd = Number((finalAmount / fromRate).toFixed(6));
-        walletCreditAmount = Number((amountInUsd * toRate).toFixed(2));
-        conversionNote = `${finalAmount} ${finalCurrency} → ${amountInUsd} USD → ${walletCreditAmount} ${walletCurrency}`;
-    }
-
-    // Credit the wallet
-    await creditWalletDirect({
-        userId: updated.userId,
-        amount: walletCreditAmount,
-        reference: updated._id,
-        description: `Deposit #${updated._id.toString().slice(-6)} (${finalAmount} ${finalCurrency})`,
-    });
-
-    // ── Audit: fire-and-forget ────────────────────────────────────────────
+    require('../../shared/security/emergency').assertExecutionAllowed();
+    const mongoose = require('mongoose');
+    const session = await mongoose.startSession();
+    let committed;
+    try {
+        await session.withTransaction(async () => {
+            require('../../shared/security/emergency').assertExecutionAllowed();
+            const deposit = await DepositRequest.findById(depositId).session(session);
+            if (!deposit) throw new NotFoundError('DepositRequest');
+            if (deposit.status !== DEPOSIT_STATUS.PENDING) throw new BusinessRuleError('Deposit has already been reviewed.', deposit.status === DEPOSIT_STATUS.APPROVED ? 'DEPOSIT_ALREADY_APPROVED' : 'DEPOSIT_ALREADY_REJECTED');
+            const originalRequestedAmount = deposit.requestedAmount;
+            const originalCurrency = deposit.currency;
+            const amount = Math.round(Number(adminOverrides.amount ?? deposit.requestedAmount) * 100) / 100;
+            if (!Number.isFinite(amount) || amount <= 0) throw new BusinessRuleError('Invalid deposit amount.', 'INVALID_AMOUNT');
+            const currency = String(adminOverrides.currency || deposit.currency || 'USD').toUpperCase();
+            const user = await User.findById(deposit.userId).session(session);
+            if (!user) throw new NotFoundError('User');
+            const walletCurrency = String(user.currency || 'USD').toUpperCase();
+            let credit = amount;
+            if (currency !== walletCurrency) {
+                const { getConversionRate } = require('../../services/currencyConverter.service');
+                const from = await getConversionRate(currency);
+                const to = await getConversionRate(walletCurrency);
+                if (!Number.isFinite(from) || from <= 0 || !Number.isFinite(to) || to <= 0) throw new BusinessRuleError('Invalid conversion rate.', 'INVALID_RATE');
+                credit = Math.round((amount / from) * to * 100) / 100;
+            }
+            deposit.status = DEPOSIT_STATUS.APPROVED;
+            deposit.reviewedBy = adminId;
+            deposit.reviewedAt = new Date();
+            deposit.requestedAmount = amount;
+            deposit.currency = currency;
+            if (adminOverrides.adminNotes) deposit.adminNotes = String(adminOverrides.adminNotes).trim();
+            await deposit.save({ session });
+            await creditWalletDirect({ userId: user._id, amount: credit, reference: deposit._id,
+                description: `Deposit #${String(deposit._id).slice(-6)} (${amount} ${currency})`, session });
+            committed = { userId: user._id, walletCreditAmount: credit, walletCurrency, finalAmount: amount, finalCurrency: currency,
+                originalRequestedAmount, originalCurrency, adminOverrideApplied: Boolean(adminOverrides.amount || adminOverrides.currency), reviewedBy: adminId };
+            await require('../../shared/security/securityEvent').write('DEPOSIT_APPROVED', 'SUCCESS', { ...committed, depositId }, session);
+            require('../../shared/security/emergency').assertExecutionAllowed();
+        });
+    } finally { await session.endSession(); }
     const actorId = auditContext?.actorId ?? adminId;
     const actorRole = auditContext?.actorRole ?? ACTOR_ROLES.ADMIN;
-    const ipAddress = auditContext?.ipAddress ?? null;
-    const userAgent = auditContext?.userAgent ?? null;
-
-    createAuditLog({
-        actorId, actorRole, ipAddress, userAgent,
-        action: DEPOSIT_ACTIONS.APPROVED,
-        entityType: ENTITY_TYPES.DEPOSIT,
-        entityId: updated._id,
-        metadata: {
-            userId: updated.userId.toString(),
-            finalAmount,
-            finalCurrency,
-            originalRequestedAmount: existing.requestedAmount,
-            originalCurrency: existing.currency,
-            adminOverrideApplied: !!(adminOverrides.amount || adminOverrides.currency),
-            walletCurrency,
-            walletCreditAmount,
-            conversionNote,
-            reviewedBy: adminId.toString(),
-        },
-    });
-
-    createAuditLog({
-        actorId, actorRole, ipAddress, userAgent,
-        action: WALLET_ACTIONS.CREDIT,
-        entityType: ENTITY_TYPES.WALLET,
-        entityId: updated.userId,
-        metadata: {
-            depositId: updated._id.toString(),
-            walletCurrency,
-            walletCreditAmount,
-            reason: 'DEPOSIT_APPROVED',
-        },
-    });
-
-    // ── Populate refs before returning to the frontend ────────────────────
-    // Without this, the Zustand store overwrites the populated userId object
-    // with a raw string ID, breaking the admin table's user column.
-    const populated = await DepositRequest.findById(updated._id)
-        .populate('userId', 'name email avatar currency walletBalance')
-        .populate('reviewedBy', 'name email');
-
-    // Notification: fire-and-forget
+    createAuditLog({ actorId, actorRole, action: DEPOSIT_ACTIONS.APPROVED, entityType: ENTITY_TYPES.DEPOSIT, entityId: depositId, metadata: committed });
+    createAuditLog({ actorId, actorRole, action: WALLET_ACTIONS.CREDIT, entityType: ENTITY_TYPES.WALLET, entityId: committed.userId, metadata: { ...committed, depositId, reason: 'DEPOSIT_APPROVED' } });
+    const populated = await DepositRequest.findById(depositId).populate('userId', 'name email avatar currency walletBalance').populate('reviewedBy', 'name email');
     notifyDepositApproved(populated);
-
     return populated;
 };
 
@@ -391,6 +297,7 @@ const approveDeposit = async (depositId, adminId, adminOverrides = {}, auditCont
  * @returns {Promise<DepositRequest>}
  */
 const rejectDeposit = async (depositId, adminId, adminNotes = null, auditContext = null) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const deposit = await DepositRequest.findById(depositId);
     if (!deposit) throw new NotFoundError('DepositRequest');
 
@@ -556,6 +463,7 @@ const getDepositById = async (depositId, requestingUserId = null) => {
  * @returns {Promise<DepositRequest>}
  */
 const updatePendingDeposit = async (depositId, data, adminId) => {
+    require('../../shared/security/emergency').assertExecutionAllowed();
     const deposit = await DepositRequest.findById(depositId);
     if (!deposit) throw new NotFoundError('Deposit request');
 

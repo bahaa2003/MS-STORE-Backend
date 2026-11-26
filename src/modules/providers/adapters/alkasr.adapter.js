@@ -48,7 +48,7 @@
  * The adapter NEVER throws for placeOrder() — all failures return { success: false }.
  */
 
-const axios = require('axios');
+const axios = require('../../../shared/security/supplierHttp');
 const crypto = require('crypto');
 const { BaseProviderAdapter } = require('./base.adapter');
 
@@ -269,6 +269,7 @@ class AlkasrVipAdapter extends BaseProviderAdapter {
 
             if (!providerOrderId) {
                 return {
+                    outcomeUncertain: true,
                     success: false,
                     providerOrderId: null,
                     providerStatus: 'Cancelled',
@@ -287,6 +288,7 @@ class AlkasrVipAdapter extends BaseProviderAdapter {
 
         } catch (err) {
             return {
+                outcomeUncertain: true,
                 success: false,
                 providerOrderId: null,
                 providerStatus: 'Cancelled',

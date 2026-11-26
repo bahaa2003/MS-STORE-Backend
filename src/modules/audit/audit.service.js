@@ -10,7 +10,7 @@ const REDACTED_KEYS = new Set([
     'password', 'passwordhash', 'hashedpassword',
     'token', 'accesstoken', 'refreshtoken', 'jwt',
     'secret', 'secretkey', 'secret_key', 'secret-key', 'apikey', 'privatekey', 'creditcard',
-    'cvv', 'ssn',
+    'cvv', 'ssn', 'apitoken', 'authorization', 'cookie', 'twofactorotp', 'twofactorsecret', 'connectionid', 'clientsecret', 'client_secret', 'emailverificationtoken',
 ]);
 
 /**
@@ -30,9 +30,9 @@ const sanitize = (value, seen = new Set()) => {
         return value.map((v) => sanitize(v, seen));
     }
 
-    const result = {};
+    const result = Object.create(null);
     for (const [k, v] of Object.entries(value)) {
-        if (REDACTED_KEYS.has(k.toLowerCase())) {
+        if ((REDACTED_KEYS.has(k.toLowerCase()) || /password|token|secret|api.?key|authorization|cookie/i.test(k)) || /password|secret|token|credential/i.test(k)) {
             result[k] = '[REDACTED]';
         } else {
             result[k] = sanitize(v, seen);
@@ -86,6 +86,8 @@ const _write = async ({
         throw new Error(`[Audit] Unknown entityType: '${entityType}'`);
     }
 
+    const context = require('../../shared/security/requestContext').current();
+    if (context?.actor) { actorId = context.actor._id; actorRole = context.actor.role; ipAddress = context.ip; }
     const safeMetadata = metadata !== null
         ? deepFreeze(sanitize(metadata))
         : null;
@@ -97,6 +99,7 @@ const _write = async ({
         entityType,
         entityId,
         metadata: safeMetadata,
+        correlationId: context?.id || null,
         ipAddress,
         userAgent,
     });
@@ -134,6 +137,7 @@ const createAuditLog = async (params) => {
     try {
         await _write(params);
     } catch (err) {
+        require('../../shared/security/securityEvent').failClosed();
         // Never propagate — this must never break a caller's flow.
         // 'client was closed' errors happen when fire-and-forget Promises resolve
         // after the test suite has torn down the DB connection — safe to ignore.

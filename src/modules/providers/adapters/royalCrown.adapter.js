@@ -42,7 +42,7 @@
  *   Cancelled  → 'Cancelled'
  */
 
-const axios = require('axios');
+const axios = require('../../../shared/security/supplierHttp');
 const { BaseProviderAdapter } = require('./base.adapter');
 
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -230,6 +230,7 @@ class RoyalCrownAdapter extends BaseProviderAdapter {
             if (!providerOrderId) {
                 // HTTP 200 + success: true but no order ID → logical failure
                 return {
+                    outcomeUncertain: true,
                     success: false,
                     providerOrderId: null,
                     providerStatus: 'Cancelled',
@@ -254,6 +255,7 @@ class RoyalCrownAdapter extends BaseProviderAdapter {
 
         } catch (err) {
             return {
+                outcomeUncertain: true,
                 success: false,
                 providerOrderId: null,
                 providerStatus: 'Cancelled',

@@ -196,6 +196,9 @@ depositRequestSchema.virtual('isPending').get(function () {
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 
+for (const operation of ['save', 'findOneAndUpdate', 'updateOne', 'updateMany', 'insertMany']) {
+    depositRequestSchema.pre(operation, function emergencyGuard(next) { require('../../shared/security/emergency').assertExecutionAllowed(); next(); });
+}
 const DepositRequest = mongoose.model('DepositRequest', depositRequestSchema);
 
 module.exports = { DepositRequest, DEPOSIT_STATUS };

@@ -1,6 +1,6 @@
 'use strict';
 
-const jwt = require('jsonwebtoken');
+const tokens = require('../security/tokens');
 const config = require('../../config/config');
 const { AuthenticationError } = require('../errors/AppError');
 const catchAsync = require('../utils/catchAsync');
@@ -28,7 +28,7 @@ const authenticate = catchAsync(async (req, res, next) => {
     }
 
     // 2. Verify signature
-    const decoded = jwt.verify(token, config.jwt.secret);
+    const decoded = tokens.verify(token);
 
     // 2b. Reject 2FA-pending tokens — these must be consumed via /verify-2fa only
     if (decoded.purpose === '2fa-pending') {
@@ -51,8 +51,12 @@ const authenticate = catchAsync(async (req, res, next) => {
         );
     }
 
+    tokens.validateUser(decoded, currentUser);
+    req.auth = decoded;
     // 5. Attach to request
     req.user = currentUser;
+    const context = require('../security/requestContext').current();
+    if (context) context.actor = currentUser;
 
     /**
      * Audit context — available to any controller or service that receives `req`.
@@ -69,7 +73,7 @@ const authenticate = catchAsync(async (req, res, next) => {
         userAgent: req.headers['user-agent'] || null,
     };
 
-    next();
+    return require('../security/privileged').guard(req, res, next);
 });
 
 module.exports = authenticate;

@@ -36,7 +36,7 @@ const config = {
 
     jwt: {
         secret: process.env.JWT_SECRET,
-        expiresIn: process.env.JWT_EXPIRES_IN || '7d',
+        expiresIn: process.env.JWT_EXPIRES_IN || '15m',
     },
 
     bcrypt: {
@@ -110,6 +110,17 @@ const required = ['MONGO_URI', 'JWT_SECRET'];
 const missing = required.filter((key) => !process.env[key]);
 if (missing.length > 0) {
     throw new Error(`Missing required environment variables: ${missing.join(', ')}`);
+}
+
+if (config.env === 'production') {
+    if (Buffer.byteLength(config.jwt.secret || '') < 48 || new Set(config.jwt.secret).size < 16
+        || /example|change.?me|development|test.?secret|your.?secret/i.test(config.jwt.secret)) throw new Error('Production requires a high-entropy JWT secret of at least 48 bytes.');
+    require('../modules/providers/providerCredentialCrypto').keyring();
+    if (!process.env.FINANCIAL_EMERGENCY_FILE || !require('node:path').isAbsolute(process.env.FINANCIAL_EMERGENCY_FILE)) throw new Error('Absolute shared FINANCIAL_EMERGENCY_FILE is required.');
+    if (!['true', 'false'].includes(process.env.FINANCIAL_EMERGENCY_MODE)) throw new Error('Explicit FINANCIAL_EMERGENCY_MODE is required.');
+}
+if (config.env === 'production' && Buffer.byteLength(String(config.jwt.secret || '')) < 32) {
+    throw new Error('JWT secret must contain at least 32 bytes in production.');
 }
 
 module.exports = config;

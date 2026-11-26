@@ -35,7 +35,7 @@
  * The adapter NEVER throws for placeOrder() — all failures return { success: false }.
  */
 
-const axios = require('axios');
+const axios = require('../../../shared/security/supplierHttp');
 const { BaseProviderAdapter } = require('./base.adapter');
 
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -213,6 +213,7 @@ class TorosfonAdapter extends BaseProviderAdapter {
 
             if (!providerOrderId) {
                 return {
+                    outcomeUncertain: true,
                     success: false,
                     providerOrderId: null,
                     providerStatus: 'Cancelled',
@@ -237,6 +238,7 @@ class TorosfonAdapter extends BaseProviderAdapter {
 
         } catch (err) {
             return {
+                outcomeUncertain: true,
                 success: false,
                 providerOrderId: null,
                 providerStatus: 'Cancelled',
