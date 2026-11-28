@@ -35,15 +35,16 @@ const startServer = async () => {
         // Safe mode overrides legacy defaults. When unset, current production
         // behavior is preserved: both jobs and WhatsApp auto-initialize.
         if (config.safeLocalProductionMode) {
-            console.warn('[Startup] SAFE_LOCAL_PRODUCTION_MODE=true: jobs and WhatsApp initialization are disabled.');
+            console.warn('[Startup] SAFE_LOCAL_PRODUCTION_MODE=true: background jobs are disabled.');
         } else {
             if (!isExplicitlyDisabled(process.env.BACKGROUND_JOBS_ENABLED)) {
                 fulfillmentJob.start();
                 syncProvidersJob.start();
             }
-            if (!isExplicitlyDisabled(process.env.WHATSAPP_AUTO_INIT)) {
-                initializeWhatsAppClient().catch((err) => console.error('[WhatsApp] Startup initialization failed:', err.message));
-            }
+        }
+
+        if (process.env.WHATSAPP_AUTO_INIT === 'true') {
+            initializeWhatsAppClient().catch((err) => console.error('[WhatsApp] Startup initialization failed:', err.message));
         }
 
         const gracefulShutdown = (signal) => {

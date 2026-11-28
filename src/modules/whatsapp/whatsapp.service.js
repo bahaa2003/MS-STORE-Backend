@@ -176,7 +176,7 @@ const createClient = () => {
 };
 
 const initializeWhatsAppClient = async () => {
-    if (config.safeLocalProductionMode) return getStatus();
+    if (config.safeLocalProductionMode && process.env.WHATSAPP_AUTO_INIT !== 'true') return getStatus();
     if (!dependenciesAvailable()) {
         state.lastError = dependencyLoadError
             ? `WhatsApp dependency unavailable: ${dependencyLoadError.message}`
@@ -318,7 +318,7 @@ const formatMetadataForLog = (metadata) => {
 
 async function sendAdminNotification(message, metadata = {}) {
     try {
-        if (config.safeLocalProductionMode) return { success: true, skipped: 'SAFE_LOCAL_PRODUCTION_MODE' };
+        if (config.safeLocalProductionMode && process.env.WHATSAPP_AUTO_INIT !== 'true') return { success: true, skipped: 'SAFE_LOCAL_PRODUCTION_MODE' };
         if (!dependenciesAvailable()) {
             throw new Error(state.lastError || 'WhatsApp dependency unavailable.');
         }

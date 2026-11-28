@@ -23,5 +23,24 @@ const customerTarget = async (req, res, next) => {
         next();
     } catch (error) { next(error); }
 };
-const recent = (req, res, next) => { try { require('./privileged').recent(req); next(); } catch (error) { next(error); } };
+const recent = (req, res, next) => {
+    try {
+        const url = req.originalUrl.split('?')[0];
+
+        const routineRead =
+            ['GET', 'HEAD'].includes(req.method) &&
+            (
+                /^\/api\/admin\/providers\/?$/.test(url) ||
+                /^\/api\/admin\/providers\/[a-f0-9]{24}\/balance\/?$/i.test(url) ||
+                /^\/api\/admin\/wallets\/?$/.test(url)
+            );
+
+        if (routineRead) return next();
+
+        require('./privileged').recent(req);
+        next();
+    } catch (error) {
+        next(error);
+    }
+};
 module.exports = { authorizeMutation, customerTarget, recent };

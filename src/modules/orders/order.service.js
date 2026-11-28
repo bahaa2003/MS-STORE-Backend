@@ -241,36 +241,7 @@ const formatAdminWhatsAppFields = (fields) => {
 };
 
 const notifyAdminWhatsAppNewOrder = ({ order, product, customer, fallbackFields }) => {
-    const customerName = customer?.name || 'غير متوفر';
-    const customerEmail = customer?.email || 'غير متوفر';
-    const productName = order.productId?.name || product?.name || 'غير متوفر';
-    const customFields = order.customerInput?.values || order.customInputs || fallbackFields || null;
-
-    const message = [
-        'طلب منتج جديد',
-        `رقم الطلب: #${order.orderNumber || order._id}`,
-        `العميل: ${customerName} - ${customerEmail}`,
-        `المنتج: ${productName}`,
-        `الكمية: ${order.quantity}`,
-        `الإجمالي: ${formatAdminWhatsAppValue(order.chargedAmount)} ${order.currency || 'USD'}`,
-        `القيمة بالدولار: ${formatAdminWhatsAppValue(order.usdAmount)}`,
-        `نوع التنفيذ: ${order.executionType || '-'}`,
-        `الحالة: ${order.status || '-'}`,
-        'بيانات الطلب:',
-        formatAdminWhatsAppFields(customFields),
-    ].join('\n');
-
-    sendAdminNotification(message, {
-        event: 'ORDER_CREATED',
-        orderId: order._id?.toString?.() || String(order._id),
-        orderNumber: order.orderNumber || null,
-    }).then((result) => {
-        if (result && result.success === false) {
-            console.error('[WhatsApp] Admin order notification failed:', result.error || 'Unknown error');
-        }
-    }).catch((err) => {
-        console.error('[WhatsApp] Admin order notification failed:', err.message);
-    });
+    void require('../notifications/orderWhatsapp.service').notifyAdminOrder(order, 'CREATED');
 };
 
 const validateDynamicFieldsInput = (dynamicFields = [], submittedValues = {}) => {
