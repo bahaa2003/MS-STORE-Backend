@@ -1,0 +1,32 @@
+{
+  "domain": "ms-stor.com",
+  "frontendRoot": "/var/www/ms-store",
+  "backendRoot": "/srv/MS-STORE/backend",
+  "backendPort": 5001,
+  "frontendCommit": "6d71877",
+  "verifiedBackendCommit": "dd92310",
+  "nodeExecutable": "/opt/ms-node22/bin/node",
+  "nodeVersion": "v22.23.5",
+  "systemdService": "ms-store-backend.service",
+  "systemdSettings": {
+    "Restart": "always",
+    "RestartUSec": "5s",
+    "UMask": "0027",
+    "WorkingDirectory": "/srv/MS-STORE/backend",
+    "User": "site-msstore",
+    "Group": "site-msstore",
+    "PrivateTmp": "yes",
+    "ProtectHome": "no",
+    "ProtectSystem": "full",
+    "NoNewPrivileges": "yes",
+    "FragmentPath": "/etc/systemd/system/ms-store-backend.service",
+    "DropInPaths": "/etc/systemd/system/ms-store-backend.service.d/90-auto-restart.conf /etc/systemd/system/ms-store-backend.service.d/90-isolation.conf /etc/systemd/system/ms-store-backend.service.d/99-release-validation.conf"
+  },
+  "frontendApiMode": "real",
+  "nginxConfigurationTest": "passed",
+  "notes": [
+    "Non-sensitive runtime inventory, not a complete installable service configuration.",
+    "Private environment variables, database credentials, supplier tokens and SSL private keys are excluded.",
+    "Preserve production uploads and database during deployment."
+  ]
+}
