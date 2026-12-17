@@ -178,6 +178,15 @@ describe('[1] Admin Users Service', () => {
     });
 
     it('approveUser transitions PENDING → ACTIVE', async () => {
+        await require('../modules/currency/currency.model')
+            .Currency.create({
+                code: 'USD',
+                name: 'US Dollar',
+                symbol: '$',
+                platformRate: 1,
+                isActive: true
+            });
+
         const { group, admin } = await setup();
         const pending = await createCustomer({
             groupId: group._id,

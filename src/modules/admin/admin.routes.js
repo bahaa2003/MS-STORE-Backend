@@ -119,6 +119,25 @@ router.use(authenticate);
 router.use(authorize('ADMIN', 'SUPERVISOR'));
 router.use('/users/:id', require('../../shared/security/accountAuthorization').customerTarget);
 router.use(['/providers', '/audit', '/settings', '/wallets'], require('../../shared/security/accountAuthorization').recent);
+// Explicit review and settlement using verified conversion evidence.
+router.use('/financial-evidence-reviews', requirePermission('MANAGE_USERS'), requirePermission('MANAGE_WALLET'), require('../../shared/security/accountAuthorization').recent);
+router.get('/financial-evidence-reviews', catchAsync(async (req, res) => {
+    const token = String(req.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    const records = await require('../../shared/security/financialEvidenceReview').list({ accessToken: token, accountId: req.query.accountId, reviewId: req.query.reviewId, limit: req.query.limit === undefined ? 25 : Number(req.query.limit) });
+    res.set('Cache-Control', 'no-store'); sendSuccess(res, { reviews: records }, 'Financial reviews retrieved.');
+}));
+router.post('/financial-evidence-reviews', catchAsync(async (req, res) => {
+    if (!req.body || Object.keys(req.body).some(key => !['accountId', 'orderId', 'operationId', 'evidenceReference'].includes(key))) throw new (require('../../shared/errors/AppError').BusinessRuleError)('Invalid review request.', 'FINANCIAL_REVIEW_INVALID');
+    const token = String(req.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    const result = await require('../../shared/security/financialEvidenceReview').open({ ...req.body, accessToken: token });
+    res.set('Cache-Control', 'no-store'); sendSuccess(res, result, 'Financial review opened.');
+}));
+router.post('/financial-evidence-reviews/:id/decision', catchAsync(async (req, res) => {
+    if (!req.body || Object.keys(req.body).some(key => !['operationId', 'decision'].includes(key))) throw new (require('../../shared/errors/AppError').BusinessRuleError)('Invalid review decision.', 'FINANCIAL_REVIEW_INVALID');
+    const token = String(req.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    const result = await require('../../shared/security/financialEvidenceReview').decide({ reviewId: req.params.id, ...req.body, accessToken: token });
+    res.set('Cache-Control', 'no-store'); sendSuccess(res, result, 'Financial review updated.');
+}));
 // Durable operation lookup is scoped to the authenticated administrator.
 router.get('/wallet-operations', requirePermission('MANAGE_WALLET'), async (req, res, next) => {
     try {
@@ -185,8 +204,8 @@ router.patch('/users/:id/reject', requirePermission('CONFIRM_ACCOUNTS'), usersCt
 router.patch('/users/:id/restore', requirePermission('MANAGE_USERS'), usersCtrl.restoreUser);
 // Phase 4 gap-bridged routes
 router.patch('/users/:id/role', adminOnly, validateBody(schemas.updateUserRole), usersCtrl.updateUserRole);
-router.patch('/users/:id/currency', requirePermission('MANAGE_USERS'), validateBody(schemas.updateUserCurrency), usersCtrl.updateUserCurrency);
-router.patch('/users/:id/credit-limit', requirePermission('MANAGE_USERS'), validateBody(schemas.updateCreditLimit), usersCtrl.updateUserCreditLimit);
+router.patch('/users/:id/currency', requirePermission('MANAGE_USERS'), requirePermission('MANAGE_WALLET'), validateBody(schemas.updateUserCurrency), usersCtrl.updateUserCurrency);
+router.patch('/users/:id/credit-limit', requirePermission('MANAGE_USERS'), requirePermission('MANAGE_WALLET'), validateBody(schemas.updateCreditLimit), usersCtrl.updateUserCreditLimit);
 router.post('/users/:id/reset-password', requirePermission('MANAGE_USERS'), validateBody(schemas.resetUserPassword), usersCtrl.resetUserPassword);
 router.patch('/users/:id/avatar', requirePermission('MANAGE_USERS'), avatarUpload.single('avatar'), usersCtrl.updateUserAvatar);
 router.patch('/users/:id/permissions', adminOnly, validateBody(schemas.updateUserPermissions), usersCtrl.updateUserPermissions);
@@ -197,6 +216,7 @@ router.patch('/users/:id/permissions', adminOnly, validateBody(schemas.updateUse
 
 router.get('/providers', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.listProviders);
 router.post('/providers', adminOnly, requirePermission('MANAGE_SUPPLIERS'), validateBody(schemas.createProvider), providersCtrl.createProvider);
+router.post('/providers/:id/credentials', adminOnly, requirePermission('MANAGE_SUPPLIERS'), validateBody(require('joi').object({ apiToken: require('joi').string().trim().max(4096), apiKey: require('joi').string().trim().max(4096), expectedCredentialVersion: require('joi').number().integer().min(0).required() }).or('apiToken', 'apiKey')), providersCtrl.rotateCredential);
 // sub-resource actions BEFORE /:id to avoid param collision
 router.get('/providers/:id/balance', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.getProviderBalance);
 router.get('/providers/:id/products', requirePermission('MANAGE_SUPPLIERS'), providersCtrl.getProviderLiveProducts);

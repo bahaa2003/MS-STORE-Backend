@@ -11,7 +11,13 @@ const guard=login=>async credentials=>{
     let attempt;
     try {attempt=await Attempts.findOneAndUpdate({_id:id},{$setOnInsert:{expiresAt:new Date(Date.now()+900000)},$inc:{attempts:1}},{upsert:true,new:true});}
     catch(error){if(error.code!==11000)throw error;attempt=await Attempts.findOneAndUpdate({_id:id},{$inc:{attempts:1}},{new:true});}
-    if(!attempt || attempt.attempts>10)throw new AppError('Too many authentication attempts. Please retry later.',429,'ACCOUNT_LOGIN_LIMIT');
+    if(!attempt || attempt.attempts>10){
+        const error=new AppError('Too many authentication attempts. Please retry later.',429,'ACCOUNT_LOGIN_LIMIT');
+        // Keep the account budget usable for a legitimate user without exposing
+        // the account identifier. The HTTP error handler emits this as Retry-After.
+        error.retryAfter=Math.max(1,Math.ceil((new Date(attempt?.expiresAt || Date.now()).getTime()-Date.now())/1000));
+        throw error;
+    }
     const result=await login(credentials);
     await Attempts.deleteOne({_id:id,expiresAt:attempt.expiresAt});
     return result;

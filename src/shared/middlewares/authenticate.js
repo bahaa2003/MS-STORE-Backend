@@ -6,6 +6,7 @@ const { AuthenticationError } = require('../errors/AppError');
 const catchAsync = require('../utils/catchAsync');
 const { User, USER_STATUS } = require('../../modules/users/user.model');
 const { ACTOR_ROLES } = require('../../modules/audit/audit.constants');
+const sessionFailure = (error) => { error.sessionInvalid = true; throw error; };
 
 /**
  * Verifies the JWT in the Authorization header.
@@ -24,34 +25,41 @@ const authenticate = catchAsync(async (req, res, next) => {
     }
 
     if (!token) {
-        throw new AuthenticationError('No token provided. Please log in.');
+        sessionFailure(new AuthenticationError('No token provided. Please log in.'));
     }
 
     // 2. Verify signature
-    const decoded = tokens.verify(token);
+    let decoded;
+    try { decoded = tokens.verify(token); } catch (error) {
+        if (error.statusCode === 401 || ['JsonWebTokenError', 'TokenExpiredError', 'NotBeforeError'].includes(error.name)) sessionFailure(error);
+        throw error;
+    }
 
     // 2b. Reject 2FA-pending tokens — these must be consumed via /verify-2fa only
     if (decoded.purpose === '2fa-pending') {
-        throw new AuthenticationError(
+        sessionFailure(new AuthenticationError(
             '2FA verification required. Please complete login via the /verify-2fa endpoint.'
-        );
+        ));
     }
 
     // 3. Confirm user still exists
     const currentUser = await User.findById(decoded.id);
     if (!currentUser) {
-        throw new AuthenticationError('The user belonging to this token no longer exists.');
+        sessionFailure(new AuthenticationError('The user belonging to this token no longer exists.'));
     }
 
     // 4. Status gate — only ACTIVE users can use authenticated routes
     if (currentUser.status !== USER_STATUS.ACTIVE) {
         // Use a generic message; do not expose the exact status to token holders
-        throw new AuthenticationError(
+        sessionFailure(new AuthenticationError(
             'Your account is not active. Contact an administrator.'
-        );
+        ));
     }
 
-    tokens.validateUser(decoded, currentUser);
+    try { tokens.validateUser(decoded, currentUser); } catch (error) {
+        if (error.statusCode === 401) sessionFailure(error);
+        throw error;
+    }
     req.auth = decoded;
     // 5. Attach to request
     req.user = currentUser;

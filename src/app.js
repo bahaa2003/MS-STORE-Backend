@@ -68,6 +68,10 @@ app.use(
         origin: getAllowedOrigins(),
         methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
         credentials: true,
+        // Browser clients need retry guidance for deliberate authentication
+        // throttling. This exposes only a standard numeric response header;
+        // allowed origins remain unchanged.
+        exposedHeaders: ['Retry-After'],
     })
 );
 

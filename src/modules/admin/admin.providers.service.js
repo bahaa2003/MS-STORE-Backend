@@ -15,6 +15,20 @@ const { createAuditLog } = require('../audit/audit.service');
 const { ADMIN_ACTIONS, ENTITY_TYPES, ACTOR_ROLES } = require('../audit/audit.constants');
 const { XENA_PROVIDER_SLUG } = require('../providers/xena.constants');
 const { COIN_RECHARGE_PROVIDER_SLUG } = require('../providers/coinRecharge.constants');
+const { User } = require('../users/user.model');
+const { encryptCredential } = require('../providers/providerCredentialCrypto');
+
+const credentialActor = async (adminId) => {
+    const actor = await User.findById(adminId).select('role permissions status deletedAt');
+    if (!actor || actor.role !== 'ADMIN' || actor.status !== 'ACTIVE' || actor.deletedAt || !actor.permissions.includes('MANAGE_PROVIDER_CREDENTIALS')) {
+        throw new AppError('Explicit provider credential-management permission is required.', 403, 'CREDENTIAL_MANAGEMENT_REQUIRED');
+    }
+};
+const credentialInput = (data) => {
+    const values = [data.apiToken, data.apiKey].filter((value) => value != null && String(value).trim() !== '');
+    if (values.length !== 1) throw new BusinessRuleError('Provide exactly one replacement provider credential.', 'INVALID_CREDENTIAL_REPLACEMENT');
+    return String(values[0]).trim();
+};
 
 // ─── List ──────────────────────────────────────────────────────────────────────
 
@@ -35,7 +49,8 @@ const getProviderById = async (id) => {
 // ─── Create ───────────────────────────────────────────────────────────────────
 
 const createProvider = async (data, adminId) => {
-    const provider = await Provider.create(data);
+    if (data.apiToken != null || data.apiKey != null) throw new BusinessRuleError('Create provider metadata first, then use the dedicated credential operation.', 'CREDENTIAL_ROTATION_ENDPOINT_REQUIRED');
+    const provider = await Provider.create({ ...data, isActive: false });
 
     createAuditLog({
         actorId: adminId,
@@ -52,6 +67,7 @@ const createProvider = async (data, adminId) => {
 // ─── Update ───────────────────────────────────────────────────────────────────
 
 const updateProvider = async (id, data, adminId) => {
+    if (data.apiToken != null || data.apiKey != null || data.credentialVersion != null) throw new BusinessRuleError('Credential changes require the dedicated credential operation.', 'CREDENTIAL_ROTATION_ENDPOINT_REQUIRED');
     const provider = await Provider.findById(id);
     if (!provider) throw new NotFoundError('Provider');
 
@@ -65,13 +81,13 @@ const updateProvider = async (id, data, adminId) => {
         adapterType: provider.adapterType || null,
         credentialsConfigured: Boolean(provider.apiToken || provider.apiKey),
     };
-    const { name, slug, adapterType, baseUrl, apiToken, isActive, syncInterval, supportedFeatures } = data;
+    const { name, slug, adapterType, baseUrl, isActive, syncInterval, supportedFeatures } = data;
 
     if (name !== undefined) provider.name = name;
     if (slug !== undefined) provider.slug = slug;
     if (adapterType !== undefined) provider.adapterType = adapterType;
     if (baseUrl !== undefined) provider.baseUrl = baseUrl;
-    if (apiToken !== undefined && String(apiToken).trim() !== '') provider.apiToken = apiToken;
+    if (isActive === true && !(provider.apiToken || provider.apiKey)) throw new BusinessRuleError('Configure a provider credential before activation.', 'PROVIDER_CREDENTIAL_REQUIRED');
     if (isActive !== undefined) provider.isActive = isActive;
     if (syncInterval !== undefined) provider.syncInterval = syncInterval;
     if (supportedFeatures !== undefined) provider.supportedFeatures = supportedFeatures;
@@ -101,6 +117,28 @@ const updateProvider = async (id, data, adminId) => {
     return provider;
 };
 
+const rotateCredential = async (id, data, adminId) => {
+    await credentialActor(adminId);
+    const credential = credentialInput(data);
+    const expected = Number(data.expectedCredentialVersion);
+    if (!Number.isSafeInteger(expected) || expected < 0) throw new BusinessRuleError('A credential generation is required.', 'INVALID_CREDENTIAL_VERSION');
+    const provider = await Provider.findById(id).select('+apiToken +apiKey');
+    if (!provider) throw new NotFoundError('Provider');
+    const actual = Number(provider.credentialVersion || 0);
+    if (actual !== expected) throw new AppError('Provider credentials changed; reload before replacing them.', 409, 'CREDENTIAL_VERSION_CONFLICT');
+    const encrypted = encryptCredential(credential, provider.baseUrl);
+    const result = await Provider.collection.findOneAndUpdate(
+        { _id: provider._id, baseUrl: provider.baseUrl, ...(actual === 0 ? { $or: [{ credentialVersion: 0 }, { credentialVersion: { $exists: false } }] } : { credentialVersion: actual }) },
+        { $set: { apiToken: encrypted, apiKey: null, credentialVersion: actual + 1, credentialUpdatedAt: new Date() } },
+        { returnDocument: 'after' }
+    );
+    // MongoDB driver versions may return either a ModifyResult or the document.
+    const rotated = result?.value ?? result;
+    if (!rotated || !rotated._id) throw new AppError('Provider credentials changed; reload before replacing them.', 409, 'CREDENTIAL_VERSION_CONFLICT');
+    createAuditLog({ actorId: adminId, actorRole: ACTOR_ROLES.ADMIN, action: ADMIN_ACTIONS.PROVIDER_UPDATED, entityType: ENTITY_TYPES.PROVIDER, entityId: provider._id, metadata: { credentialRotated: true, credentialVersion: actual + 1 } });
+    return Provider.hydrate(rotated);
+};
+
 // ─── Safe Delete ──────────────────────────────────────────────────────────────
 
 const deleteProvider = async (id, adminId) => {
@@ -124,6 +162,7 @@ const toggleProvider = async (id, adminId) => {
     const provider = await Provider.findById(id);
     if (!provider) throw new NotFoundError('Provider');
 
+    if (!provider.isActive && !(provider.apiToken || provider.apiKey)) throw new BusinessRuleError('Configure a provider credential before activation.', 'PROVIDER_CREDENTIAL_REQUIRED');
     provider.isActive = !provider.isActive;
     await provider.save();
 
@@ -359,6 +398,7 @@ module.exports = {
     getProviderById,
     createProvider,
     updateProvider,
+    rotateCredential,
     deleteProvider,
     toggleProvider,
     getProviderBalance,

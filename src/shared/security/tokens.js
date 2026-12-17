@@ -7,11 +7,17 @@ const options = { algorithms: ['HS256'], issuer: 'ms-store', audience: 'ms-store
 const requiresMfa = (user) => Boolean(user.isTwoFactorEnabled) || ['ADMIN', 'SUPERVISOR'].includes(user.role);
 const sign = (user, purpose = 'access', proof = {}) => {
     if (purpose === 'access' && requiresMfa(user) && proof.mfaVerified !== true) throw new AuthenticationError('MFA completion proof is required.');
-    return jwt.sign({
+    const now = Math.floor(Date.now() / 1000);
+    const absoluteExp = proof.absoluteExp == null ? null : Number(proof.absoluteExp);
+    if (absoluteExp != null && (!Number.isSafeInteger(absoluteExp) || absoluteExp <= now)) throw new AuthenticationError('Session has expired. Please log in again.');
+    const payload = {
     id: String(user._id), role: user.role, purpose, sv: String(user.sessionVersion || '0'),
-    auth_time: Math.floor(Date.now() / 1000), mfa: purpose === 'access' && requiresMfa(user),
-}, config.jwt.secret, { algorithm: 'HS256', issuer: options.issuer, audience: options.audience,
-    jwtid: crypto.randomUUID(), expiresIn: purpose === 'access' ? config.jwt.expiresIn : '5m' });
+    auth_time: now, mfa: purpose === 'access' && requiresMfa(user),
+    ...(['2fa-pending', 'step-up-pending'].includes(purpose) && absoluteExp != null ? { max_session_exp: absoluteExp } : {}),
+    ...(purpose === 'step-up-pending' && proof.sessionJti ? { source_session_jti: String(proof.sessionJti) } : {}),
+    };
+    return jwt.sign(payload, config.jwt.secret, { algorithm: 'HS256', issuer: options.issuer, audience: options.audience,
+    jwtid: crypto.randomUUID(), expiresIn: absoluteExp != null ? (purpose === 'step-up-pending' ? Math.min(300, Math.max(1, absoluteExp - now)) : Math.max(1, absoluteExp - now)) : (purpose === 'access' ? config.jwt.expiresIn : '5m') });
 };
 const verify = (token, purpose = 'access') => {
     const payload = jwt.verify(token, config.jwt.secret, options);

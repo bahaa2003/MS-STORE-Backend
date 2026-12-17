@@ -43,7 +43,10 @@ const startServer = async () => {
             }
         }
 
-        if (process.env.WHATSAPP_AUTO_INIT === 'true') {
+        // SAFE_LOCAL_PRODUCTION_MODE is an emergency/test isolation boundary.
+        // It must win even if a copied production environment still contains
+        // WHATSAPP_AUTO_INIT=true; local test runs must never create a client.
+        if (!config.safeLocalProductionMode && process.env.WHATSAPP_AUTO_INIT === 'true') {
             initializeWhatsAppClient().catch((err) => console.error('[WhatsApp] Startup initialization failed:', err.message));
         }
 

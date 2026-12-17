@@ -246,12 +246,16 @@ const approveDeposit = async (depositId, adminId, adminOverrides = {}, auditCont
             if (!user) throw new NotFoundError('User');
             const walletCurrency = String(user.currency || 'USD').toUpperCase();
             let credit = amount;
+            let appliedFromRate = null;
+            let appliedToRate = null;
             if (currency !== walletCurrency) {
                 const { getConversionRate } = require('../../services/currencyConverter.service');
                 const from = await getConversionRate(currency);
                 const to = await getConversionRate(walletCurrency);
                 if (!Number.isFinite(from) || from <= 0 || !Number.isFinite(to) || to <= 0) throw new BusinessRuleError('Invalid conversion rate.', 'INVALID_RATE');
                 credit = Math.round((amount / from) * to * 100) / 100;
+                appliedFromRate = from;
+                appliedToRate = to;
             }
             deposit.status = DEPOSIT_STATUS.APPROVED;
             deposit.reviewedBy = adminId;
@@ -263,7 +267,7 @@ const approveDeposit = async (depositId, adminId, adminOverrides = {}, auditCont
             await creditWalletDirect({ userId: user._id, amount: credit, reference: deposit._id,
                 description: `Deposit #${String(deposit._id).slice(-6)} (${amount} ${currency})`, session });
             committed = { userId: user._id, walletCreditAmount: credit, walletCurrency, finalAmount: amount, finalCurrency: currency,
-                originalRequestedAmount, originalCurrency, adminOverrideApplied: Boolean(adminOverrides.amount || adminOverrides.currency), reviewedBy: adminId };
+                appliedFromRate, appliedToRate, originalRequestedAmount, originalCurrency, adminOverrideApplied: Boolean(adminOverrides.amount || adminOverrides.currency), reviewedBy: adminId };
             await require('../../shared/security/securityEvent').write('DEPOSIT_APPROVED', 'SUCCESS', { ...committed, depositId }, session);
             require('../../shared/security/emergency').assertExecutionAllowed();
         });

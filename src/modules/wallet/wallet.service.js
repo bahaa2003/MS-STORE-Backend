@@ -22,6 +22,9 @@ const _createTransactionRecord = async ({
     balanceAfter,
     reference,
     description,
+    currency,
+    originalCurrency,
+    originalAmount,
     session,
 }) => {
     const doc = {
@@ -33,6 +36,7 @@ const _createTransactionRecord = async ({
         reference,
         status: 'COMPLETED',
         description,
+        ...(currency ? { currency, originalCurrency, originalAmount } : {}),
     };
 
     if (session) {
@@ -152,6 +156,20 @@ const forcedDebitWallet = async ({ userId, amount, reference = null, description
         throw new BusinessRuleError('Debit amount must be greater than zero.', 'INVALID_AMOUNT');
     }
 
+    let denomination;
+    if (session?.inTransaction() && require('mongoose').isValidObjectId(reference)) {
+        const mongoose = require('mongoose');
+        const order = await require('../orders/order.model').Order.collection.findOne({ _id: new mongoose.Types.ObjectId(String(reference)), userId: new mongoose.Types.ObjectId(String(userId)) }, { session });
+        const account = await User.collection.findOne({ _id: new mongoose.Types.ObjectId(String(userId)) }, { session, projection: { currency: 1, currencyConversionSequence: 1 } });
+        if (order && Number.isSafeInteger(order.currencyConversionSequenceAtOrder)) {
+            if (Number(amount.toFixed(2)) !== amount) throw new BusinessRuleError('Debit precision requires reconciliation.', 'RECONCILIATION_REQUIRED');
+            const resolved = await require('../../shared/security/refundConversionEvidence').resolve({ orderId: reference, originalAmount: amount.toFixed(2) }, { session });
+            if (resolved.sequences.length) { denomination = { currency: resolved.currency, originalCurrency: order.currency, originalAmount: amount }; amount = Number(resolved.amount); }
+        } else if (order && (!/^[A-Z]{3}$/.test(order.currency || '') || !/^[A-Z]{3}$/.test(account?.currency || '') || order.currency !== account.currency || Number(account.currencyConversionSequence || 0) > 0)) {
+            throw new BusinessRuleError('Debit denomination requires reconciliation.', 'RECONCILIATION_REQUIRED');
+        }
+    }
+
     const user = session
         ? await User.findById(userId).session(session)
         : await User.findById(userId);
@@ -172,6 +190,7 @@ const forcedDebitWallet = async ({ userId, amount, reference = null, description
         balanceAfter,
         reference,
         description,
+        ...denomination,
         session,
     });
 
@@ -198,6 +217,30 @@ const refundWalletAtomic = async ({
     const totalRefund = parseFloat((walletDeducted + creditUsedAmount).toFixed(2));
     if (!Number.isFinite(totalRefund) || walletDeducted < 0 || creditUsedAmount < 0 || totalRefund <= 0) {
         throw new BusinessRuleError('Refund amount must be greater than zero.', 'INVALID_AMOUNT');
+    }
+
+    let denomination;
+    if (session?.inTransaction() && require('mongoose').isValidObjectId(reference)) {
+        const { Order } = require('../orders/order.model');
+        const original = await Order.collection.findOne({ _id: new (require('mongoose').Types.ObjectId)(String(reference)), userId: new (require('mongoose').Types.ObjectId)(String(userId)) }, { session });
+        if (original && !Number.isSafeInteger(original.currencyConversionSequenceAtOrder)) {
+            const account = await User.collection.findOne({ _id: original.userId }, { session, projection: { currency: 1, currencyConversionSequence: 1 } });
+            if (!/^[A-Z]{3}$/.test(original.currency || '') || !/^[A-Z]{3}$/.test(account?.currency || '') || original.currency !== account.currency || (account.currencyConversionSequence !== undefined && account.currencyConversionSequence !== 0)) {
+                throw new BusinessRuleError('Refund requires evidence reconciliation.', 'REFUND_CONVERSION_RECONCILIATION_REQUIRED');
+            }
+        }
+        if (original && Number.isSafeInteger(original.currencyConversionSequenceAtOrder)) {
+            if (Number(walletDeducted.toFixed(2)) !== walletDeducted || Number(creditUsedAmount.toFixed(2)) !== creditUsedAmount) throw new BusinessRuleError('Refund precision requires reconciliation.', 'REFUND_CONVERSION_RECONCILIATION_REQUIRED');
+            const resolve = require('../../shared/security/refundConversionEvidence').resolve;
+            const wallet = await resolve({ orderId: reference, originalAmount: walletDeducted.toFixed(2) }, { session });
+            const credit = await resolve({ orderId: reference, originalAmount: creditUsedAmount.toFixed(2) }, { session });
+            if (wallet.currency !== credit.currency) throw new BusinessRuleError('Refund denomination requires reconciliation.', 'REFUND_CONVERSION_RECONCILIATION_REQUIRED');
+            if (wallet.sequences.length) {
+                denomination = { currency: wallet.currency, originalCurrency: original.currency, originalAmount: walletDeducted };
+                walletDeducted = Number(wallet.amount);
+                creditUsedAmount = Number(credit.amount);
+            }
+        }
     }
 
     const opts = session ? { new: false, session } : { new: false };
@@ -229,6 +272,7 @@ const refundWalletAtomic = async ({
         balanceAfter: Number((oldBal + walletDeducted).toFixed(2)),
         reference,
         description,
+        ...denomination,
         session,
     });
 

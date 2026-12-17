@@ -51,6 +51,9 @@ const walletTransactionSchema = new mongoose.Schema(
             type: Number,
             required: [true, 'Balance after is required'],
         },
+        currency: { type: String },
+        originalCurrency: { type: String },
+        originalAmount: { type: Number },
 
         reference: {
             // Typically references an Order ID

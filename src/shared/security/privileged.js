@@ -10,11 +10,20 @@ const recent = (req) => {
 const guard = async (req, res, next) => {
     try {
         if (req.method === 'GET' || req.method === 'HEAD') return next();
-        if (['/api/auth/logout', '/api/auth/sessions/revoke'].includes(req.originalUrl.split('?')[0])) return next();
+        if (['/api/auth/logout', '/api/auth/sessions/revoke', '/api/auth/step-up/request', '/api/auth/step-up/verify'].includes(req.originalUrl.split('?')[0])) return next();
         if (!['ADMIN', 'SUPERVISOR'].includes(req.user?.role)) return next();
-        recent(req);
-        if (!req.user.isTwoFactorEnabled || req.auth?.mfa !== true) throw new AppError('MFA is mandatory for privileged accounts.', 403, 'MFA_REQUIRED');
         const path = req.originalUrl.split('?')[0];
+
+        const personalPurchase =
+            req.method === 'POST' &&
+            (
+                /^\/api\/me\/orders\/?$/.test(path) ||
+                /^\/api\/me\/products\/[a-fA-F0-9]{24}\/verify-target\/?$/.test(path)
+            );
+
+        if (!require('./routinePolicy').isRoutine(req)) recent(req);
+
+        if (!req.user.isTwoFactorEnabled || req.auth?.mfa !== true) throw new AppError('MFA is mandatory for privileged accounts.', 403, 'MFA_REQUIRED');
         if (req.user.role === 'SUPERVISOR' && /\/users(?:\/|$)/.test(path)
             && ['walletBalance', 'creditLimit', 'creditUsed', 'balance', 'coins', 'currentBalance'].some(key => Object.prototype.hasOwnProperty.call(req.body, key))
             && !req.user.permissions?.includes('MANAGE_WALLET')) throw new AuthorizationError('Wallet permission is required to change financial account fields.');

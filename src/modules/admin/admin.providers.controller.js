@@ -43,6 +43,11 @@ const updateProvider = catchAsync(async (req, res) => {
     sendSuccess(res, { provider }, 'Provider updated');
 });
 
+const rotateCredential = catchAsync(async (req, res) => {
+    const provider = await svc.rotateCredential(req.params.id, req.body, req.user._id);
+    sendSuccess(res, { provider }, 'Provider credential rotated');
+});
+
 // DELETE /admin/providers/:id
 const deleteProvider = catchAsync(async (req, res) => {
     const provider = await svc.deleteProvider(req.params.id, req.user._id);
@@ -120,6 +125,7 @@ module.exports = {
     getProviderById,
     createProvider,
     updateProvider,
+    rotateCredential,
     deleteProvider,
     toggleProvider,
     getProviderBalance,

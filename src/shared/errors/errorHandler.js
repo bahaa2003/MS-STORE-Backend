@@ -67,6 +67,7 @@ const sendErrorDev = (err, res) => {
         success: false,
         code: err.code,
         message: err.message,
+        ...(err.sessionInvalid === true ? { sessionInvalid: true } : {}),
         errors: err.errors || undefined,
         stack: err.stack,
     });
@@ -75,19 +76,20 @@ const sendErrorDev = (err, res) => {
 /**
  * Send error response in production (safe, no leak)
  */
-const sendErrorProd = (err, res) => {
+const sendErrorProd = (err, res, diagnostic) => {
     if (err.isOperational) {
         // Known, safe-to-expose error
         return res.status(err.statusCode).json({
             success: false,
             code: err.code,
             message: err.message,
+            ...(err.sessionInvalid === true ? { sessionInvalid: true } : {}),
             errors: err.errors || undefined,
         });
     }
 
     // Unknown programming error → don't leak details
-    console.error('[ERROR] Unhandled application error', { name: err.name, code: err.code });
+    console.error('[ERROR] Unhandled application error', diagnostic);
     return res.status(500).json({
         success: false,
         code: 'INTERNAL_SERVER_ERROR',
@@ -109,12 +111,28 @@ const globalErrorHandler = (err, req, res, next) => {
     if (err.code === 11000) error = handleDuplicateKeyError(err);
     if (err.name === 'ValidationError' && !err.isOperational) error = handleValidationError(err);
     if (err.name === 'JsonWebTokenError') error = handleJWTError();
+    if (err.name === 'NotBeforeError') error = handleJWTError();
     if (err.name === 'TokenExpiredError') error = handleJWTExpiredError();
+    if (err.sessionInvalid === true) error.sessionInvalid = true;
+
+    // Authentication throttles provide a bounded, machine-actionable retry
+    // window. Emit it once here so every controller using the account limiter
+    // has the same HTTP contract. Invalid/missing values are deliberately not
+    // reflected into a response header.
+    const retryAfter = Number(error.retryAfter);
+    if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        res.set('Retry-After', String(Math.max(1, Math.ceil(retryAfter))));
+    }
 
     if (config.env === 'development') {
         sendErrorDev(error, res);
     } else {
-        sendErrorProd(error, res);
+        // Never log error messages, request data or arbitrary stack content.
+        // Restrict the location to a source-relative JS path and line/column.
+        const location = String(err.stack || '').split('\n').map(line => line.match(/(?:^|[\\/])src[\\/]([A-Za-z0-9_./\\-]+\.js):(\d+):(\d+)/)).find(Boolean);
+        const safeName = /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(String(err.name || '')) ? err.name : 'Error';
+        const requestId = require('../security/requestContext').current()?.id;
+        sendErrorProd(error, res, { name: safeName, location: location ? `src/${location[1].replace(/\\/g, '/')}:${location[2]}:${location[3]}` : null, requestId: /^[0-9a-f-]{36}$/i.test(String(requestId || '')) ? requestId : null });
     }
 };
 

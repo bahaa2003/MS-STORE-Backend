@@ -17,7 +17,7 @@ const listUsers = catchAsync(async (req, res) => {
     const normalizedSortOrder = String(sortOrder || '').trim().toLowerCase() === 'asc' ? 'asc' : 'desc';
     const result = await svc.listUsers({
         status,
-        verified: verified !== undefined ? verified === 'true' : undefined,
+        verified: verified === undefined ? undefined : (verified === true || verified === 'true'),
         email,
         search,
         role,
@@ -67,7 +67,7 @@ const restoreUser = catchAsync(async (req, res) => {
 
 // PATCH /admin/users/:id/approve
 const approveUser = catchAsync(async (req, res) => {
-    const user = await svc.approveUser(req.params.id, req.user._id);
+    const user = await svc.approveUser(req.params.id, req.user._id, { accessToken: String(req.get('Authorization') || '').replace(/^Bearer\s+/i, ''), operationId: req.get('Idempotency-Key') }, req.body || {});
     sendSuccess(res, { user }, 'User approved');
 });
 
@@ -85,7 +85,10 @@ const updateUserRole = catchAsync(async (req, res) => {
 
 // PATCH /admin/users/:id/currency
 const updateUserCurrency = catchAsync(async (req, res) => {
-    const user = await svc.updateUserCurrency(req.params.id, req.body.currency, req.user._id);
+    const user = await svc.updateUserCurrency(req.params.id, req.body.currency, req.user._id, {
+        accessToken: String(req.get('Authorization') || '').replace(/^Bearer\s+/i, ''),
+        operationId: req.get('Idempotency-Key'),
+    });
     sendSuccess(res, { user }, 'User currency updated');
 });
 

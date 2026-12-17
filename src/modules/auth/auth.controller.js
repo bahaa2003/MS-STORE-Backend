@@ -122,6 +122,15 @@ const verify2FA = catchAsync(async (req, res) => {
     sendSuccess(res, result, 'Logged in successfully.');
 });
 
+const requestStepUp = catchAsync(async (req, res) => {
+    const result = await authService.requestStepUp(req.user._id, req.auth.exp, req.auth.jti);
+    sendSuccess(res, result, 'Verification code sent.');
+});
+const verifyStepUp = catchAsync(async (req, res) => {
+    const result = await authService.verify2FA(req.body.tempToken, req.body.code, req.auth);
+    sendSuccess(res, result, 'Step-up verification completed.');
+});
+
 module.exports = {
     register,
     login,
@@ -132,4 +141,6 @@ module.exports = {
     enable2FA,
     disable2FA,
     verify2FA,
+    requestStepUp,
+    verifyStepUp,
 };

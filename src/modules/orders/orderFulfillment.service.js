@@ -186,7 +186,7 @@ const refundFailedOrder = async (order) => {
             return false;
         }
 
-        await refundWalletAtomic({
+        const { transaction: refundTransaction } = await refundWalletAtomic({
             userId: order.userId,
             walletDeducted: refundWallet,
             creditUsedAmount: refundCredit,
@@ -195,7 +195,7 @@ const refundFailedOrder = async (order) => {
             session,
         });
 
-        await require('../../shared/security/securityEvent').write('ORDER_REFUNDED', 'SUCCESS', { orderId: String(order._id), userId: String(order.userId), totalRefund }, session);
+        await require('../../shared/security/securityEvent').write('ORDER_REFUNDED', 'SUCCESS', { orderId: String(order._id), userId: String(order.userId), totalRefund, originalCurrency: order.currency, walletCreditAmount: refundTransaction.amount, walletCreditCurrency: refundTransaction.currency || order.currency }, session);
         require('../../shared/security/emergency').assertExecutionAllowed();
         await session.commitTransaction();
 
@@ -239,6 +239,7 @@ const refundFailedOrder = async (order) => {
 
     } catch (err) {
         if (session.inTransaction()) await session.abortTransaction();
+        if (err.code === 'REFUND_CONVERSION_RECONCILIATION_REQUIRED') await require('../../shared/security/financialEvidenceReview').openRefundHold(order._id);
         // Marker and wallet change both rolled back by the transaction.
         throw err;
     } finally {
@@ -559,7 +560,8 @@ const executeOrder = async (orderId, provider = null, auditContext = null) => {
         }
 
         // Notification: fire-and-forget
-        notifyOrderFailed(await Order.findById(orderId).catch(() => null));
+        if (refundIssued) notifyOrderFailed(await Order.findById(orderId).catch(() => null));
+        else require('../notifications/notification.service').notifyUser({ userId: order.userId, title: 'Order failed', message: 'Your order failed. Its refund is pending review.', type: 'WARNING', source: 'ORDER' });
 
         return { order: await Order.findById(orderId), placed: false, refunded: refundIssued };
     }

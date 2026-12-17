@@ -48,14 +48,15 @@ const recordMfaEvent = async (user, outcome) => {
 };
 
 /** Sign full-session JWT for a user. */
-const signToken = async (user, mfaVerified = false) => require('../../shared/security/tokens').sign(user, 'access', { mfaVerified });
+const signToken = async (user, mfaVerified = false, absoluteExp = null) => require('../../shared/security/tokens').sign(user, 'access', { mfaVerified, absoluteExp });
 
 /**
  * Sign a short-lived temporary JWT for 2FA-pending sessions.
  * This token CANNOT be used to access authenticated routes —
  * the authenticate middleware rejects tokens with purpose '2fa-pending'.
  */
-const signTempToken = async (user) => require('../../shared/security/tokens').sign(user, '2fa-pending');
+const signTempToken = async (user, absoluteExp = null, sessionJti = null) => require('../../shared/security/tokens').sign(user, '2fa-pending', { absoluteExp, sessionJti });
+const signStepUpToken = async (user, absoluteExp, sessionJti) => require('../../shared/security/tokens').sign(user, 'step-up-pending', { absoluteExp, sessionJti });
 
 /**
  * Generate a cryptographically random token and its SHA-256 hash.
@@ -476,20 +477,22 @@ const enable2FA = async (userId, code) => {
         );
     }
 
-    if (user.twoFactorAttempts >= 5) throw new AuthenticationError('2FA setup challenge is locked. Please request a new code.');
-    const isValid = _safeCompareHash(
-        _hashOtp(String(code).trim()),
-        user.twoFactorOtp
-    );
-
-    if (!isValid) {
-        await User.updateOne({ _id: user._id, twoFactorOtp: user.twoFactorOtp }, { $inc: { twoFactorAttempts: 1 } });
-        throw new AuthenticationError('Invalid 2FA setup code. Please try again.');
-    }
+    // Reserve a bounded attempt before checking the submitted value.  The
+    // conditional increment is the budget authority; a stale document cannot
+    // allow concurrent requests to overspend it.
+    const attempted = await User.findOneAndUpdate(
+        { _id: user._id, sessionVersion: user.sessionVersion, isTwoFactorEnabled: false,
+            twoFactorOtp: user.twoFactorOtp, twoFactorOtpExpires: { $gt: new Date() }, twoFactorAttempts: { $lt: 5 } },
+        { $inc: { twoFactorAttempts: 1 } },
+        { new: true }
+    ).select('+twoFactorOtp +twoFactorOtpExpires');
+    if (!attempted) throw new AuthenticationError('2FA setup challenge already consumed, expired, or locked. Please request a new code.');
+    const isValid = _safeCompareHash(_hashOtp(String(code).trim()), attempted.twoFactorOtp);
+    if (!isValid) throw new AuthenticationError('Invalid 2FA setup code. Please try again.');
 
     const enabled = await User.findOneAndUpdate({ _id: user._id, status: USER_STATUS.ACTIVE,
-        sessionVersion: user.sessionVersion, isTwoFactorEnabled: false, twoFactorOtp: user.twoFactorOtp,
-        twoFactorOtpExpires: { $gt: new Date() }, twoFactorAttempts: { $lt: 5 } },
+        sessionVersion: user.sessionVersion, isTwoFactorEnabled: false, twoFactorOtp: attempted.twoFactorOtp,
+        twoFactorOtpExpires: { $gt: new Date() }, twoFactorAttempts: { $lte: 5 } },
         { $set: { isTwoFactorEnabled: true, twoFactorOtp: null, twoFactorOtpExpires: null } }, { new: true });
     if (!enabled) throw new AuthenticationError('2FA setup challenge already consumed or revoked.');
 
@@ -556,6 +559,28 @@ const disable2FA = async (userId, { password } = {}) => {
     return { message: '2FA has been successfully disabled.' };
 };
 
+// ─── same-session step-up ─────────────────────────────────────────────────────
+
+// Starts a purpose-bound MFA challenge from a valid access session. The caller's
+// verified JWT expiry is carried as an upper bound, so completing step-up cannot
+// extend the original absolute session lifetime.
+const requestStepUp = async (userId, accessExpiry, sessionJti) => {
+    const user = await User.findById(userId).select('+twoFactorSessionJti');
+    if (!user) throw new AuthenticationError('Session is no longer valid. Please log in.');
+    if (!require('../../shared/security/tokens').requiresMfa(user)) throw new AuthenticationError('MFA is required for step-up verification.');
+    const expiry = Number(accessExpiry);
+    if (!Number.isSafeInteger(expiry) || expiry <= Math.floor(Date.now() / 1000)) throw new AuthenticationError('Session has expired. Please log in again.');
+    const plainOtp = _generateTwoFactorOtp();
+    user.twoFactorAttempts = 0;
+    user.twoFactorOtp = _hashOtp(plainOtp);
+    user.twoFactorSessionJti = String(sessionJti || '');
+    user.twoFactorOtpExpires = new Date(Date.now() + TWO_FACTOR_OTP_EXPIRY_MS);
+    await user.save();
+    await emailService.sendTwoFactorOtpEmail(user, plainOtp);
+    await recordMfaEvent(user, 'ISSUED');
+    return { requires2FA: true, tempToken: await signStepUpToken(user, expiry, sessionJti), email: user.email };
+};
+
 // ─── verify2FA ────────────────────────────────────────────────────────────────
 
 /**
@@ -565,11 +590,11 @@ const disable2FA = async (userId, { password } = {}) => {
  * @param {string} code      — 6-digit email OTP
  * @returns {{ token: string, user: Object }}
  */
-const verify2FA = async (tempToken, code) => {
+const verify2FA = async (tempToken, code, sourceAuth = null) => {
     // 1. Verify the temp token
     let decoded;
     try {
-        decoded = require('../../shared/security/tokens').verify(tempToken, '2fa-pending');
+        decoded = require('../../shared/security/tokens').verify(tempToken, sourceAuth ? 'step-up-pending' : '2fa-pending');
     } catch (err) {
         if (err.name === 'TokenExpiredError') {
             throw new AuthenticationError(
@@ -580,12 +605,12 @@ const verify2FA = async (tempToken, code) => {
     }
 
     // Must be a 2FA-pending token
-    if (decoded.purpose !== '2fa-pending') {
+    if (decoded.purpose !== (sourceAuth ? 'step-up-pending' : '2fa-pending')) {
         throw new AuthenticationError('Invalid temporary token.');
     }
 
     // 2. Load user + pending email OTP
-    const user = await User.findById(decoded.id).select('+twoFactorOtp +twoFactorOtpExpires');
+    const user = await User.findById(decoded.id).select('+twoFactorOtp +twoFactorOtpExpires +twoFactorSessionJti');
     if (!user) {
         throw new AuthenticationError('The user belonging to this token no longer exists.');
     }
@@ -595,6 +620,8 @@ const verify2FA = async (tempToken, code) => {
     }
 
     require('../../shared/security/tokens').validateUser(decoded, user);
+    if (sourceAuth && (String(sourceAuth.id) !== String(user._id) || sourceAuth.jti !== decoded.source_session_jti || sourceAuth.exp !== decoded.max_session_exp)) throw new AuthenticationError('Step-up challenge is not bound to this session.');
+    if (decoded.source_session_jti && user.twoFactorSessionJti !== decoded.source_session_jti) throw new AuthenticationError('2FA challenge is no longer valid.');
     if (!require('../../shared/security/tokens').requiresMfa(user)) {
         throw new AuthenticationError('2FA is not enabled for this account.');
     }
@@ -613,29 +640,31 @@ const verify2FA = async (tempToken, code) => {
         );
     }
 
-    if (user.twoFactorAttempts >= 5) throw new AuthenticationError('2FA challenge is locked. Please log in again.');
-    // 3. Verify email OTP code
-    const isValid = _safeCompareHash(
-        _hashOtp(String(code).trim()),
-        user.twoFactorOtp
-    );
-
+    // Reserve a submission atomically before comparison. This makes the five
+    // attempt budget correct across concurrent requests and application workers.
+    const attempted = await User.findOneAndUpdate(
+        { _id: user._id, sessionVersion: user.sessionVersion, twoFactorOtp: user.twoFactorOtp,
+            twoFactorOtpExpires: { $gt: new Date() }, twoFactorAttempts: { $lt: 5 }, status: 'ACTIVE' },
+        { $inc: { twoFactorAttempts: 1 } },
+        { new: true }
+    ).select('+twoFactorOtp +twoFactorOtpExpires');
+    if (!attempted) throw new AuthenticationError('2FA challenge already consumed, expired, or locked. Please log in again.');
+    const isValid = _safeCompareHash(_hashOtp(String(code).trim()), attempted.twoFactorOtp);
     if (!isValid) {
-        await User.updateOne({ _id: user._id, twoFactorOtp: user.twoFactorOtp }, { $inc: { twoFactorAttempts: 1 } });
         await recordMfaEvent(user, 'REJECTED');
         throw new AuthenticationError('Invalid 2FA code. Please try again.');
     }
 
     const consumed = await User.findOneAndUpdate({ _id: user._id, sessionVersion: user.sessionVersion,
-        twoFactorOtp: user.twoFactorOtp, twoFactorOtpExpires: { $gt: new Date() }, twoFactorAttempts: { $lt: 5 }, status: 'ACTIVE' },
-        { $set: { twoFactorOtp: null, twoFactorOtpExpires: null, ...(!user.isTwoFactorEnabled ? { isTwoFactorEnabled: true } : {}) } }, { new: true });
+        twoFactorOtp: attempted.twoFactorOtp, twoFactorOtpExpires: { $gt: new Date() }, twoFactorAttempts: { $lte: 5 }, status: 'ACTIVE' },
+        { $set: { twoFactorOtp: null, twoFactorOtpExpires: null, twoFactorSessionJti: null, ...(!user.isTwoFactorEnabled ? { isTwoFactorEnabled: true } : {}) } }, { new: true });
     if (!consumed) throw new AuthenticationError('2FA challenge already consumed or revoked.');
     await recordMfaEvent(user, 'VERIFIED');
 
     // 4. Issue full JWT
     const context = require('../../shared/security/requestContext').current();
     if (context) context.actor = user;
-    const fullToken = await signToken(consumed, true);
+    const fullToken = await signToken(consumed, true, decoded.max_session_exp ?? null);
 
     createAuditLog({
         actorId: user._id,
@@ -656,6 +685,7 @@ module.exports = {
     resendVerification,
     loginWithGoogle,
     generate2FASecret,
+    requestStepUp,
     enable2FA,
     disable2FA,
     verify2FA,

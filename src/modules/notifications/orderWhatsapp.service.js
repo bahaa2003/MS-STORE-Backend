@@ -1,149 +1,267 @@
 'use strict';
 
-const { Order } = require('../orders/order.model');
-const { User } = require('../users/user.model');
 const mongoose = require('mongoose');
-const { sendAdminNotification } = require('../whatsapp/whatsapp.service');
+const whatsapp = require('../whatsapp/whatsapp.service');
 
-const v = (x) => {
-    if (x === null || x === undefined || x === '') return 'غير متوفر';
-    if (!['string', 'number', 'boolean'].includes(typeof x)) return 'غير متوفر';
-    return String(x).replace(/[\r\n*`_~]/g, ' ').slice(0, 200);
-};
-
-const date = (x) => x
-    ? new Date(x).toLocaleString('ar-EG', { timeZone: 'Africa/Cairo' })
-    : 'غير متوفر';
-
-const statuses = {
-    PENDING: 'قيد الانتظار',
-    PROCESSING: 'قيد التنفيذ',
-    COMPLETED: 'تم التنفيذ بنجاح',
-    FAILED: 'فشل التنفيذ',
-    CANCELED: 'تم الإلغاء',
-    PARTIAL: 'تنفيذ جزئي',
-    MANUAL_REVIEW: 'مراجعة يدوية'
-};
-
-const titles = {
-    CREATED: '🆕 طلب جديد',
-    COMPLETED: '✅ تم تنفيذ الطلب',
-    FAILED: '❌ فشل تنفيذ الطلب',
-    CANCELED: '🚫 تم إلغاء الطلب',
-    PARTIAL: '⚠️ تنفيذ جزئي',
-    MANUAL_REVIEW: '⚠️ يحتاج مراجعة'
-};
-
-const active = new Set();
 const sent = new Set();
+const pending = new Set();
 
-async function notifyAdminOrder(order, event) {
+const clean = v => {
+    if (v === null || v === undefined || v === '') return 'غير متاح';
+    if (!['string', 'number', 'boolean'].includes(typeof v)) return 'غير متاح';
+    return String(v).replace(/[\r\n*_`~]/g, ' ').slice(0, 180);
+};
+
+const date = v => v
+    ? new Date(v).toLocaleString('ar-EG', {
+        timeZone: 'Africa/Cairo'
+    })
+    : 'غير متاح';
+
+async function notify(order, event) {
     if (!order?._id) return;
 
     const key = `${order._id}:${event}`;
-    if (active.has(key) || sent.has(key)) return;
-    active.add(key);
+
+    if (sent.has(key) || pending.has(key)) return;
+    pending.add(key);
 
     try {
-        const o = await Order.findById(order._id).lean();
+        const o = await mongoose.model('Order')
+            .findById(order._id).lean();
+
         if (!o) return;
 
         if (event === 'COMPLETED' && o.status !== 'COMPLETED') return;
 
-        if (event === 'FAILED' &&
-            !['FAILED', 'CANCELED', 'PARTIAL'].includes(o.status)) return;
+        const [u, p, tx] = await Promise.all([
+            mongoose.model('User').findById(o.userId)
+                .select('name email phone role status currency walletBalance creditLimit creditUsed quantityLimit quantityUsed')
+                .lean(),
 
-        const user = await User.findById(o.userId)
-            .select('name email walletBalance currency').lean();
+            mongoose.model('Product').findById(o.productId)
+                .select('name category').lean(),
 
-        const product = await mongoose.model('Product')
-            .findById(o.productId).select('name nameAr').lean();
+            mongoose.model('WalletTransaction').find({
+                userId: o.userId,
+                reference: o._id,
+                status: 'COMPLETED',
+                type: { $in: ['DEBIT', 'REFUND'] }
+            }).sort({ createdAt: 1 }).lean()
+        ]);
 
-        const currency = v(o.currency);
-        const values = o.customerInput?.values || o.customInputs || {};
 
-        const safeFields = Object.entries(values)
-            .filter(([k, x]) =>
-                /^(player_?id|user_?id|target_?id|target_?uid|uid|game_?id|server|region|zone_?id|account_?id)$/i.test(k)
-                && ['string', 'number'].includes(typeof x))
-            .map(([k, x]) => `${v(k)}: ${v(x)}`);
+        const refunds = tx.filter(t => t.type === 'REFUND');
+        const currency = clean(o.currency);
+        const currentCurrency = clean(u?.currency);
+
+        const money = (v, c) =>
+            `${clean(v)} ${c}`;
 
         const title = event === 'CREATED'
-            ? titles.CREATED
-            : titles[o.status] || titles[event];
+            ? '🆕 طلب جديد'
+            : o.status === 'PARTIAL'
+                ? '⚠️ طلب مكتمل جزئيًا'
+                : event === 'COMPLETED'
+                    ? '✅ طلب مكتمل'
+                    : o.status === 'CANCELED'
+                        ? '❌ طلب ملغي'
+                        : '❌ طلب مرفوض';
 
-        const message = [
-            `*MS STORE | ${title}*`,
-            '━━━━━━━━━━━━━━━━',
-            '📋 *بيانات العملية*',
-            `رقم الطلب: #${v(o.orderNumber)}`,
-            `معرف العملية: ${o._id}`,
-            `الحالة: ${statuses[o.status] || v(o.status)}`,
-            `تاريخ الإنشاء: ${date(o.createdAt)}`,
-            `آخر تحديث: ${date(o.updatedAt)}`,
+        const lines = [
+            `*${title} | MS STORE*`,
             '',
-            '👤 *بيانات العميل*',
-            `الاسم: ${v(user?.name)}`,
-            `رقم العميل: ${o.userId}`,
-            `البريد: ${v(user?.email)}`,
-            '',
-            '📦 *تفاصيل المنتج*',
-            `المنتج: ${v(product?.nameAr || product?.name)}`,
-            `الكمية: ${v(o.quantity)}`,
-            `التنفيذ: ${o.executionType === 'automatic' ? 'تلقائي' : 'يدوي'}`,
-            ...safeFields,
-            '',
-            '💰 *التفاصيل المالية*',
-            `قيمة الطلب: ${v(o.chargedAmount)} ${currency}`,
-            `القيمة بالدولار: ${v(o.usdAmount)} USD`,
-            `سعر الوحدة الأساسي المسجل: ${v(o.basePriceSnapshot)} USD`,
-            `سعر بيع الوحدة: ${v(o.finalPriceCharged)} USD`,
-            `المخصوم من المحفظة: ${v(o.walletDeducted)} ${currency}`,
-            `الائتمان المستخدم: ${v(o.creditUsedAmount)}`,
-            `الرصيد الحالي: ${v(user?.walletBalance)} ${v(user?.currency)}`,
-            `هامش الربح المسجل عند الإنشاء: ${v(o.profitUsd)} USD`,
-            '',
-            '🌐 *بيانات المورد*',
-            `المورد: ${v(o.providerCode)}`,
-            `رقم طلب المورد: ${v(o.providerOrderId)}`,
-            `حالة المورد: ${v(o.providerStatus)}`,
-            `عدد المحاولات: ${v(o.retryCount)}`,
+            `المستخدم: ${clean(u?.name)} (${clean(u?.email)})`,
+            `رقم الطلب: #${clean(o.orderNumber)}`,
+            `المنتج: ${clean(p?.name)}`
         ];
 
-        if (['FAILED', 'CANCELED', 'PARTIAL'].includes(o.status)) {
-            message.push(
-                '',
-                '⚠️ *تفاصيل الفشل والاسترداد*',
-                `كود الخطأ: ${v(o.providerErrorCode)}`,
-                `الكمية المتبقية: ${v(o.remains)}`,
-                `تاريخ الفشل: ${date(o.failedAt)}`,
-                `تاريخ الاسترداد المسجل: ${date(o.refundedAt)}`,
-                'يرجى مراجعة سجل المحفظة لتأكيد مبلغ الاسترداد.'
+        const inputs = o.customerInput?.values || o.customInputs || {};
+        const allowed = /^(player_?id|user_?id|uid|target_?id|account_?id|server(_?id)?|zone(_?id)?|game_?id|character_?id|role_?id)$/i;
+
+        if (event === 'CREATED') {
+            for (const [k, v] of Object.entries(inputs)) {
+                if (allowed.test(k) &&
+                    ['string', 'number'].includes(typeof v)) {
+                    lines.push(`${clean(k)}: ${clean(v)}`);
+                }
+            }
+        }
+
+        lines.push(`الكمية: ${clean(o.quantity)}`);
+
+        if (event === 'CREATED' || event === 'COMPLETED') {
+            lines.push(`المبلغ: ${money(o.chargedAmount, currency)}`);
+        }
+
+        if (event !== 'CREATED' && o.status === 'PARTIAL') {
+            if (o.remains != null &&
+                Number.isFinite(Number(o.remains))) {
+                const delivered = Math.max(
+                    0, Number(o.quantity) - Number(o.remains)
+                );
+                lines.push(`المنفذ: ${delivered} من ${o.quantity}`);
+            }
+        }
+
+        if (event === 'FAILED' || o.status === 'PARTIAL') {
+            if (refunds.length) {
+                for (const r of refunds) {
+                    lines.push(`المسترد: ${money(r.amount, currency)}`);
+                }
+            } else {
+                lines.push('الاسترداد: غير مؤكد');
+            }
+        }
+
+        lines.push(
+            `رصيد المستخدم: ${money(u?.walletBalance, currentCurrency)}`
+        );
+
+        if (event === 'COMPLETED' &&
+            o.executionType === 'automatic' &&
+            o.providerCode) {
+
+            let providerName = clean(o.providerCode);
+            let balanceText = 'غير متاح';
+            let timer;
+
+            try {
+                const { Provider } = require('../providers/provider.model');
+                const providerService = require('../admin/admin.providers.service');
+
+                const fetchBalance = async () => {
+                    const provider = await Provider.findOne({
+                        deletedAt: null,
+                        $or: [
+                            { slug: o.providerCode },
+                            { name: o.providerCode }
+                        ]
+                    }).select('_id name').lean();
+
+                    if (!provider) return;
+
+                    providerName = clean(provider.name);
+
+                    const result = await providerService.getProviderBalance(
+                        provider._id
+                    );
+
+                    const raw = result?.balance;
+                    const candidates = [
+                        raw,
+                        raw?.data,
+                        raw?.Data,
+                        raw?.profile,
+                        raw?.result
+                    ];
+
+                    for (const item of candidates) {
+                        if (item == null) continue;
+
+                        const value = typeof item === 'object'
+                            ? item.balance ?? item.Balance
+                            : item;
+
+                        if (value == null ||
+                            !['number', 'string'].includes(typeof value) ||
+                            String(value).trim() === '' ||
+                            !Number.isFinite(Number(value))) continue;
+
+                        const c = item?.currency ??
+                            item?.Currency ??
+                            raw?.currency ??
+                            raw?.Currency;
+
+                        balanceText = clean(value);
+
+                        if (typeof c === 'string' &&
+                            /^[A-Za-z]{3}$/.test(c)) {
+                            balanceText += ` ${c.toUpperCase()}`;
+                        }
+
+                        break;
+                    }
+                };
+
+                await Promise.race([
+                    fetchBalance(),
+                    new Promise((_, reject) => {
+                        timer = setTimeout(
+                            () => reject(new Error('Timeout')),
+                            5000
+                        );
+                    })
+                ]);
+            } catch (_) {
+                balanceText = 'غير متاح';
+            } finally {
+                clearTimeout(timer);
+            }
+
+            lines.push(
+                `رصيد المورد (${providerName}): ${balanceText}`
             );
         }
 
-        message.push(
-            '━━━━━━━━━━━━━━━━',
-            '🔗 https://ms-stor.com/admin/orders'
-        );
+        lines.push('', '🌐 ms-stor.com');
 
-        const result = await sendAdminNotification(
-            message.join('\n'),
-            { event, orderId: String(o._id) }
-        );
+        if (event === 'CREATED') {
+            const createdLines = [
+                'طلب منتج جديد',
+                `رقم الطلب: #${clean(o.orderNumber)}`,
+                `العميل: ${clean(u?.name)} - ${clean(u?.email)}`,
+                `المنتج: ${clean(p?.name)}`,
+                `الكمية: ${clean(o.quantity)}`,
+                `الإجمالي: ${money(o.chargedAmount, currency)}`,
+                `القيمة بالدولار: ${clean(o.usdAmount)}`,
+                `نوع التنفيذ: ${clean(o.executionType)}`,
+                `الحالة: ${clean(o.status)}`,
+                'بيانات الطلب:'
+            ];
 
-        if (result?.success && result?.messageId && !result.skipped) {
-            sent.add(key);
-            if (sent.size > 10000) sent.delete(sent.values().next().value);
-            console.log(`[WhatsApp Order] SENT ${event} #${o.orderNumber}`);
-        } else {
-            console.warn(`[WhatsApp Order] NOT SENT ${event} #${o.orderNumber}`);
+            const allowedInput = /^(player_?id|user_?id|uid|target_?(id|uid)|account_?id|server(_?id)?|zone(_?id)?|game_?id|character_?id|role_?id)$/i;
+
+            const orderInputs = {
+                ...(o.customInputs || {}),
+                ...(o.customerInput?.values || {})
+            };
+
+            for (const [k, v] of Object.entries(orderInputs)) {
+                if (allowedInput.test(k) &&
+                    ['string', 'number'].includes(typeof v)) {
+                    createdLines.push(`${clean(k)}: ${clean(v)}`);
+                }
+            }
+
+            if (createdLines.length === 10) {
+                createdLines.push('غير متاح');
+            }
+
+            lines.splice(0, lines.length, ...createdLines);
         }
+
+        const result = await whatsapp.sendAdminNotification(
+            lines.join('\n')
+        );
+
+        if (!result?.skipped && (result?.id || (result?.success && result?.messageId))) {
+            sent.add(key);
+
+            if (sent.size > 10000) {
+                sent.delete(sent.values().next().value);
+            }
+
+            console.log(`[MSWhatsApp] SENT ${event} ${o._id}`);
+        } else {
+            console.warn(`[MSWhatsApp] UNCONFIRMED ${event}`);
+        }
+
     } catch (err) {
-        console.error('[WhatsApp Order] Error:', err.name);
+        console.error(`[MSWhatsApp] FAILED ${event}: ${err.name}`);
     } finally {
-        active.delete(key);
+        pending.delete(key);
     }
 }
 
-module.exports = { notifyAdminOrder };
+module.exports = { notify, notifyAdminOrder: notify };

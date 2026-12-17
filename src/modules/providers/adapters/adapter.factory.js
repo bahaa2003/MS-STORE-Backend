@@ -37,6 +37,8 @@ const { XenaRechargeAdapter } = require('./xena.adapter');
 const { CoinRechargeAdapter } = require('./coinRecharge.adapter');
 const { CanonicalB2BAdapter } = require('./canonicalB2B.adapter');
 const { BrandOneCardAdapter } = require('./brandOneCard.adapter');
+const { AppError } = require('../../../shared/errors/AppError');
+const unsupportedProvider = () => new AppError('UNSUPPORTED_PROVIDER: No supported adapter is configured for this provider.', 422, 'UNSUPPORTED_PROVIDER');
 
 // ─── Registry ────────────────────────────────────────────────────────────────
 //
@@ -148,7 +150,7 @@ const _resolveAdapterClass = (provider) => {
 const getAdapter = (provider, adapterOptions = {}) => {
     const AdapterClass = _resolveAdapterClass(provider);
     if (process.env.NODE_ENV === 'production' && (!AdapterClass || AdapterClass === MockProviderAdapter)) {
-        throw new Error(`UNSUPPORTED_PROVIDER: Mock provider fallback is disabled in production for adapterType="${provider.adapterType || ''}" / slug="${provider.slug || ''}".`);
+        throw unsupportedProvider();
     }
 
     return new (AdapterClass ?? MockProviderAdapter)(provider, adapterOptions);
@@ -166,20 +168,15 @@ const getAdapter = (provider, adapterOptions = {}) => {
  * @returns {BaseProviderAdapter}
  */
 const getProviderAdapter = (provider, options = {}) => {
-    const bySlug = (provider.slug ?? '').toLowerCase().trim();
-    const byName = (provider.name ?? '').toLowerCase().trim();
-
     const AdapterClass = _resolveAdapterClass(provider);
 
     if (process.env.NODE_ENV === 'production' && (!AdapterClass || AdapterClass === MockProviderAdapter)) {
-        throw new Error(`UNSUPPORTED_PROVIDER: Mock provider fallback is disabled in production for adapterType="${provider.adapterType || ''}" / slug="${provider.slug || ''}".`);
+        throw unsupportedProvider();
     }
 
     if (!AdapterClass) {
         if (options.strict) {
-            throw new Error(
-                `UNSUPPORTED_PROVIDER: No adapter registered for slug="${bySlug}" / name="${byName}".`
-            );
+            throw unsupportedProvider();
         }
         return new MockProviderAdapter(provider, options);
     }

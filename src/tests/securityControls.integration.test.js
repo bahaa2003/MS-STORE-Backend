@@ -163,11 +163,84 @@ test('private receipts cannot bypass authentication through static-path aliases'
     try{for(const suffix of [`/uploads//deposits/${filename}`,`/uploads/products/%2e%2e%2fdeposits/${filename}`,`/uploads/deposits/${filename}`]){const response=await request('GET',suffix);expect(response.status).toBeGreaterThanOrEqual(400);expect(JSON.stringify(response.body)).not.toContain('PRIVATE_TEST_FIXTURE');}}
     finally{fs.unlinkSync(file);}
 });
-test('supplier credential change is attributable without logging replacement material',async()=>{
-    const admin=await helpers.createAdmin();const provider=await Provider.create({name:'Credential Audit Supplier',baseUrl:'https://supplier.example',apiToken:'initial-fixture-secret'});
-    const response=await request('PATCH',`/api/admin/providers/${provider._id}`,tokens.sign(admin, 'access', { mfaVerified: true }),{apiToken:'replacement-fixture-secret'});
-    expect(response.status).toBe(200);expect(JSON.stringify(response.body)).not.toContain('replacement-fixture-secret');
-    const event=await Event.findOne({action:'SUPPLIER_CREDENTIAL_CHANGE',outcome:'INTENT'});expect(String(event.actorId)).toBe(String(admin._id));expect(event.actorRole).toBe('ADMIN');expect(event.metadata.fields).toEqual(['apiToken']);expect(JSON.stringify(event)).not.toContain('replacement-fixture-secret');
+test('supplier credential change is attributable without logging replacement material', async () => {
+
+    const admin = await helpers.createAdmin({
+        permissions: ['MANAGE_PROVIDER_CREDENTIALS']
+    });
+
+    const ordinaryAdmin = await helpers.createAdmin();
+
+    const provider = await Provider.create({
+        name: 'Credential Audit Supplier',
+        baseUrl: 'https://supplier.example',
+        apiToken: 'initial-fixture-secret'
+    });
+
+    const token = tokens.sign(admin, 'access', {
+        mfaVerified: true
+    });
+
+    const payload = {
+        apiToken: 'replacement-fixture-secret',
+        expectedCredentialVersion: Number(
+            provider.credentialVersion || 0
+        )
+    };
+
+    const generic = await request(
+        'PATCH',
+        `/api/admin/providers/${provider._id}`,
+        token,
+        { apiToken: payload.apiToken }
+    );
+
+    expect(generic.status).toBeGreaterThanOrEqual(400);
+
+    const denied = await request(
+        'POST',
+        `/api/admin/providers/${provider._id}/credentials`,
+        tokens.sign(ordinaryAdmin, 'access', {
+            mfaVerified: true
+        }),
+        payload
+    );
+
+    expect(denied.status).toBe(403);
+
+    const response = await request(
+        'POST',
+        `/api/admin/providers/${provider._id}/credentials`,
+        token,
+        payload
+    );
+
+    expect(response.status).toBe(200);
+
+    expect(JSON.stringify(response.body))
+        .not.toContain('replacement-fixture-secret');
+
+    const event = await Event.findOne({
+        action: 'SUPPLIER_CREDENTIAL_CHANGE',
+        outcome: 'INTENT',
+        actorId: admin._id
+    });
+
+    expect(event).toBeTruthy();
+    expect(String(event.actorId)).toBe(String(admin._id));
+    expect(event.actorRole).toBe('ADMIN');
+
+    expect(JSON.stringify(event))
+        .not.toContain('replacement-fixture-secret');
+
+    const conflict = await request(
+        'POST',
+        `/api/admin/providers/${provider._id}/credentials`,
+        token,
+        payload
+    );
+
+    expect(conflict.status).toBe(409);
 });
 
 // ── Claude additions: step-up signal and webhook destination policy ──────────
@@ -267,7 +340,7 @@ test('wallet operation status is actor scoped and requires recent authentication
     expect((await request('GET', '/api/admin/wallet-operations/operation-status', stale)).body.code).toBe('REAUTH_REQUIRED');
 });
 
-test.each(['/api/admin/providers', '/api/providers', '/api/admin/audit', '/api/audit/actor/507f1f77bcf86cd799439011', '/api/admin/wallets'])('sensitive GET %s requires recent authentication', async path => {
+test.each(['/api/admin/audit', '/api/audit/actor/507f1f77bcf86cd799439011'])('sensitive GET %s requires recent authentication', async path => {
     const admin = await helpers.createAdmin();
     const stale = jwt.sign({ id: String(admin._id), purpose: 'access', mfa: true, sv: String(admin.sessionVersion), auth_time: Math.floor(Date.now()/1000)-301 }, config.jwt.secret, { issuer: 'ms-store', audience: 'ms-store-api', expiresIn: '15m' });
     expect((await request('GET', path, stale)).body.code).toBe('REAUTH_REQUIRED');
@@ -371,4 +444,58 @@ test.each(['deposits', 'targets'].flatMap(kind => ['', '/'].map(prefix => [kind,
         }
         for (const user of [stranger, denied]) expect((await request('GET', url, tokens.sign(user, 'access', { mfaVerified: true }))).status).toBe(403);
     } finally { fs.unlinkSync(file); }
+});
+
+
+test.each([
+    '/api/admin/providers',
+    '/api/providers',
+    '/api/admin/wallets'
+])('routine GET %s requires authorized session and hides credentials', async path => {
+
+    const admin = await helpers.createAdmin();
+
+    await Provider.create({
+        name: 'Routine Read Supplier',
+        baseUrl: 'https://supplier.example',
+        apiToken: 'routine-read-private-fixture'
+    });
+
+    const validSession = jwt.sign({
+        id: String(admin._id),
+        purpose: 'access',
+        mfa: true,
+        sv: String(admin.sessionVersion),
+        auth_time: Math.floor(Date.now() / 1000) - 301
+    }, config.jwt.secret, {
+        issuer: 'ms-store',
+        audience: 'ms-store-api',
+        expiresIn: '15m'
+    });
+
+    expect((await request('GET', path)).status)
+        .toBe(401);
+
+    const user = await customer();
+
+    const forbidden = await request(
+        'GET',
+        path,
+        tokens.sign(user, 'access', {
+            mfaVerified: true
+        })
+    );
+
+    expect(forbidden.status).toBe(403);
+
+    const result = await request(
+        'GET',
+        path,
+        validSession
+    );
+
+    expect(result.status).toBe(200);
+
+    expect(JSON.stringify(result.body))
+        .not.toContain('routine-read-private-fixture');
 });

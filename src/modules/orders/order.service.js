@@ -786,6 +786,26 @@ const _attemptCreateOrder = async (
             session,
         });
 
+        // Only a verified, explicitly provisioned anchor can supply a sequence.
+        // No marker is invented for legacy/unanchored accounts. Capture after
+        // debit, in the same transaction, so conversion and debit conflict on
+        // the account document and the order cannot describe a different state.
+        let conversionSequenceAtOrder;
+        if (session?.inTransaction()) {
+            const accountEvidence = await User.collection.findOne({ _id: new mongoose.Types.ObjectId(String(userId)) }, { session, projection: { currency: 1, currencyConversionSequence: 1, currencyConversionAnchor: 1 } });
+            const anchor = accountEvidence?.currencyConversionAnchor; const sequence = accountEvidence?.currencyConversionSequence;
+            const validAnchor = anchor?.sequence === 0 && /^[A-Z]{3}$/.test(anchor.currency || '') && mongoose.isValidObjectId(anchor.approvedBy) && typeof anchor.evidenceId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(anchor.evidenceId) && anchor.approvedAt instanceof Date && Number.isFinite(anchor.approvedAt.getTime());
+            if (validAnchor && accountEvidence.currency === userCurrency && Number.isSafeInteger(sequence) && sequence >= 0 && sequence < 1000) {
+                if (sequence === 0 && anchor.currency === userCurrency && !await require('../../shared/security/currencyConversionJournal').Journal.exists({ accountId: userId }).session(session)) conversionSequenceAtOrder = 0;
+                else if (sequence > 0) {
+                    try {
+                        await require('../../shared/security/currencyConversionJournal').history({ accountId: userId, fromSequence: 1, toSequence: sequence, fromCurrency: anchor.currency, toCurrency: userCurrency }, { session });
+                        conversionSequenceAtOrder = sequence;
+                    } catch (error) { if (error.code !== 'CONVERSION_EVIDENCE_INVALID') throw error; }
+                }
+            }
+        }
+
         // ── 5. Determine initial status & execution type ───────────────────────
         // An AUTOMATIC product → PROCESSING (fulfillment attempted post-commit)
         // Any other case        → PENDING   (admin handles manually)
@@ -821,6 +841,7 @@ const _attemptCreateOrder = async (
             chargedAmount,
         };
         if (idempotencyKey) orderData.idempotencyKey = idempotencyKey;
+        if (conversionSequenceAtOrder !== undefined) orderData.currencyConversionSequenceAtOrder = conversionSequenceAtOrder;
 
         let order;
         try {
@@ -1073,7 +1094,7 @@ const markOrderAsFailed = async (orderId, auditContext = null) => {
         await order.save(session ? { session } : {});
 
         // ── Credit the wallet with the exact original amounts ────────────────
-        await refundWalletAtomic({
+        const { transaction: refundTransaction } = await refundWalletAtomic({
             userId: order.userId,
             walletDeducted: refundWallet,
             creditUsedAmount: refundCredit,
@@ -1081,6 +1102,8 @@ const markOrderAsFailed = async (orderId, auditContext = null) => {
             description: `Refund for failed order #${order.orderNumber || order._id} (${totalRefund} ${order.currency || 'USD'})`,
             session: session || undefined,
         });
+
+        await require('../../shared/security/securityEvent').write('ORDER_REFUNDED', 'SUCCESS', { orderId: String(order._id), originalAmount: refundWallet, originalCurrency: order.currency, walletCreditAmount: refundTransaction.amount, walletCreditCurrency: refundTransaction.currency || order.currency }, session, auditContext?.actorId ? { _id: auditContext.actorId, role: auditContext.actorRole } : null);
 
         if (session) {
             await session.commitTransaction();
@@ -1131,6 +1154,7 @@ const markOrderAsFailed = async (orderId, auditContext = null) => {
         if (session?.inTransaction?.()) {
             await session.abortTransaction();
         }
+        if (err.code === 'REFUND_CONVERSION_RECONCILIATION_REQUIRED') await require('../../shared/security/financialEvidenceReview').openRefundHold(orderId);
         throw err;
     } finally {
         try { session?.endSession?.(); } catch (_) { /* already ended */ }
@@ -1231,7 +1255,7 @@ const processOrderRefund = async (orderId, remains = 0, auditContext = null) => 
             ? `Partial refund for Order #${order.orderNumber} (Remains: ${remainsCount}/${order.quantity})`
             : `Full refund for Order #${order.orderNumber}`;
 
-        await refundWalletAtomic({
+        const { transaction: refundTransaction } = await refundWalletAtomic({
             userId: order.userId,
             walletDeducted: refundAmount,
             creditUsedAmount: 0,
@@ -1239,6 +1263,8 @@ const processOrderRefund = async (orderId, remains = 0, auditContext = null) => 
             description,
             session: session || undefined,
         });
+
+        await require('../../shared/security/securityEvent').write('ORDER_REFUNDED', 'SUCCESS', { orderId: String(order._id), originalAmount: refundAmount, originalCurrency: order.currency, walletCreditAmount: refundTransaction.amount, walletCreditCurrency: refundTransaction.currency || order.currency, partial: isPartial }, session, auditContext?.actorId ? { _id: auditContext.actorId, role: auditContext.actorRole } : null);
 
         if (session) {
             await session.commitTransaction();
@@ -1291,6 +1317,7 @@ const processOrderRefund = async (orderId, remains = 0, auditContext = null) => 
         if (session?.inTransaction?.()) {
             await session.abortTransaction();
         }
+        if (err.code === 'REFUND_CONVERSION_RECONCILIATION_REQUIRED') await require('../../shared/security/financialEvidenceReview').openRefundHold(orderId);
         throw err;
     } finally {
         try { session?.endSession?.(); } catch (_) { /* already ended */ }

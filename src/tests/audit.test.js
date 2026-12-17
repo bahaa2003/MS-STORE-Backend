@@ -290,6 +290,15 @@ describe('[3] Integration – User activation', () => {
     });
 
     it('approveUser creates USER_APPROVED log with correct fields', async () => {
+        await require('../modules/currency/currency.model')
+            .Currency.create({
+                code: 'USD',
+                name: 'US Dollar',
+                symbol: '$',
+                platformRate: 1,
+                isActive: true
+            });
+
         const customer = await createCustomer({
             groupId: group._id,
             status: USER_STATUS.PENDING,

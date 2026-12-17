@@ -318,7 +318,8 @@ for (const operation of ['findOneAndUpdate', 'updateOne', 'updateMany']) {
     });
 }
 userSchema.add({ sessionVersion: { type: String, default: '0' }, twoFactorAttempts: { type: Number, default: 0 },
-    apiTokenLookupHash: { type: String, select: false, index: true } });
+    apiTokenLookupHash: { type: String, select: false, index: true }, twoFactorSessionJti: { type: String, select: false, default: null } });
+userSchema.add({ approvalOperationId: { type: String, select: false }, approvalOperationActor: { type: mongoose.Schema.Types.ObjectId, select: false }, approvalOperationFingerprint: { type: String, select: false } });
 const sensitiveSessionFields = ['password', 'email', 'role', 'status', 'permissions', 'isTwoFactorEnabled', 'isApiEnabled', 'deletedAt'];
 userSchema.pre('save', function revokeSensitiveSessions(next) {
     if (!this.isNew && sensitiveSessionFields.some((key) => this.isModified(key))) {

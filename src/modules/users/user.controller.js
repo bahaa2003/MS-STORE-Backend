@@ -54,7 +54,7 @@ const updateUser = catchAsync(async (req, res) => {
  * Approve a PENDING or REJECTED user → ACTIVE.
  */
 const approveUser = catchAsync(async (req, res) => {
-    const user = await userService.approveUser(req.params.id, req.user._id);
+    const user = await userService.approveUser(req.params.id, req.user._id, { accessToken: String(req.get('Authorization') || '').replace(/^Bearer\s+/i, ''), operationId: req.get('Idempotency-Key') }, req.body || {});
     sendSuccess(res, user, 'User account approved and activated.');
 });
 

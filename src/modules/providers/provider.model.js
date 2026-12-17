@@ -87,6 +87,11 @@ const providerSchema = new mongoose.Schema(
             default: null,
         },
 
+        // Monotonic version used by the dedicated credential rotation endpoint
+        // for compare-and-set updates. It is safe to expose as metadata only.
+        credentialVersion: { type: Number, default: 0, min: 0 },
+        credentialUpdatedAt: { type: Date, default: null },
+
         isActive: {
             type: Boolean,
             default: true,
@@ -221,15 +226,23 @@ const providerSchema = new mongoose.Schema(
  */
 providerSchema.virtual('effectiveToken').get(function () {
     const token = this.apiToken || this.apiKey || null;
-    return token ? decryptCredential(token, this.baseUrl) : null;
+    const field = this.apiToken ? 'apiToken' : 'apiKey';
+    return token ? decryptCredential(token, this.baseUrl, { providerId: this._id, field }) : null;
 });
 
 const encryptProviderSecrets = function () {
-    if (this.isModified('apiToken') && this.apiToken) {
-        this.apiToken = encryptCredential(this.apiToken, this.baseUrl);
-    }
     if (this.isModified('apiKey') && this.apiKey) {
-        this.apiKey = encryptCredential(this.apiKey, this.baseUrl);
+        if (this.isModified('apiToken') && this.apiToken && this.apiToken !== this.apiKey) throw new Error('Submit one replacement provider credential alias only.');
+        this.apiToken = this.apiKey;
+        this.apiKey = null;
+    }
+    if (this.isModified('apiToken') && this.apiToken) {
+        // The compatible v2 writer deliberately ignores the v3-only context.
+        // Existing production and rollback code can decrypt this envelope.
+        this.apiToken = encryptCredential(this.apiToken, this.baseUrl, { providerId: this._id, field: 'apiToken' });
+        this.apiKey = null;
+        this.credentialVersion = Number(this.credentialVersion || 0) + 1;
+        this.credentialUpdatedAt = new Date();
     }
 };
 

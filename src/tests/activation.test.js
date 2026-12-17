@@ -200,6 +200,15 @@ describe('approveUser', () => {
     });
 
     it('PENDING → ACTIVE: sets status, approvedBy, approvedAt', async () => {
+        await require('../modules/currency/currency.model')
+            .Currency.create({
+                code: 'USD',
+                name: 'US Dollar',
+                symbol: '$',
+                platformRate: 1,
+                isActive: true
+            });
+
         const customer = await createCustomer({
             groupId: group._id,
             status: USER_STATUS.PENDING,
@@ -218,6 +227,15 @@ describe('approveUser', () => {
     });
 
     it('REJECTED → ACTIVE: re-approval succeeds', async () => {
+        await require('../modules/currency/currency.model')
+            .Currency.create({
+                code: 'USD',
+                name: 'US Dollar',
+                symbol: '$',
+                platformRate: 1,
+                isActive: true
+            });
+
         const customer = await createCustomer({
             groupId: group._id,
             status: USER_STATUS.REJECTED,
@@ -243,6 +261,15 @@ describe('approveUser', () => {
     });
 
     it('records the admin ID in approvedBy', async () => {
+        await require('../modules/currency/currency.model')
+            .Currency.create({
+                code: 'USD',
+                name: 'US Dollar',
+                symbol: '$',
+                platformRate: 1,
+                isActive: true
+            });
+
         const customer = await createCustomer({ groupId: group._id, status: USER_STATUS.PENDING });
         await userService.approveUser(customer._id, admin._id);
 
@@ -251,6 +278,15 @@ describe('approveUser', () => {
     });
 
     it('approving a previously rejected user clears rejectedBy / rejectedAt', async () => {
+        await require('../modules/currency/currency.model')
+            .Currency.create({
+                code: 'USD',
+                name: 'US Dollar',
+                symbol: '$',
+                platformRate: 1,
+                isActive: true
+            });
+
         const customer = await createCustomer({ groupId: group._id, status: USER_STATUS.REJECTED });
 
         // Simulate prior rejection data
@@ -399,6 +435,15 @@ describe('Full lifecycle flows', () => {
     });
 
     it('register → reject → login blocked → re-approve → login succeeds', async () => {
+        await require('../modules/currency/currency.model')
+            .Currency.create({
+                code: 'USD',
+                name: 'US Dollar',
+                symbol: '$',
+                platformRate: 1,
+                isActive: true
+            });
+
         const email = uniqueEmail();
         await register({ name: 'User', email, password: 'ValidPass@1' });
 
@@ -427,9 +472,10 @@ describe('Full lifecycle flows', () => {
 
 describe('Edge cases', () => {
     it('approveUser throws NotFoundError for a non-existent user', async () => {
+        const admin = await createAdmin();
         const fakeId = new mongoose.Types.ObjectId();
         await expect(
-            userService.approveUser(fakeId, new mongoose.Types.ObjectId())
+            userService.approveUser(fakeId, admin._id)
         ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
 
@@ -449,5 +495,44 @@ describe('Edge cases', () => {
         expect(active.isActive).toBe(true);
         expect(pending.isActive).toBe(false);
         expect(rejected.isActive).toBe(false);
+    });
+});
+
+describe('Approval financial and authorization guards', () => {
+
+    it('rejects approval when the account currency is unavailable', async () => {
+        const admin = await createAdmin();
+        const group = await createGroup();
+
+        const customer = await createCustomer({
+            groupId: group._id,
+            status: USER_STATUS.PENDING,
+            currency: 'USD'
+        });
+
+        await expect(
+            userService.approveUser(customer._id, admin._id)
+        ).rejects.toMatchObject({
+            code: 'APPROVAL_CURRENCY_UNAVAILABLE'
+        });
+
+        expect((await freshUser(customer._id)).status)
+            .toBe(USER_STATUS.PENDING);
+    });
+
+    it('rejects approval without a valid administrator', async () => {
+        const group = await createGroup();
+
+        const customer = await createCustomer({
+            groupId: group._id,
+            status: USER_STATUS.PENDING
+        });
+
+        await expect(userService.approveUser(
+            customer._id,
+            new mongoose.Types.ObjectId()
+        )).rejects.toMatchObject({
+            code: 'AUTHORIZATION_ERROR'
+        });
     });
 });

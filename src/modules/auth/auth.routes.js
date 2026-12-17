@@ -32,7 +32,7 @@ const validate = require('../../shared/middlewares/validate');
 const authenticate = require('../../shared/middlewares/authenticate');
 const { body } = require('express-validator');
 const config = require('../../config/config');
-const { authLimiter } = require('../../shared/middlewares/rateLimiter');
+const { authThrottle } = require('../../shared/middlewares/authThrottle');
 
 const router = Router();
 router.use(async (req, res, next) => {
@@ -43,10 +43,10 @@ router.use(async (req, res, next) => {
     } catch (error) { next(error); }
 });
 const oauth = require('../../shared/security/oauthHandoff');
-router.post('/oauth/exchange', authLimiter, oauth.exchange);
+router.post('/oauth/exchange', authThrottle('oauth-exchange'), oauth.exchange);
 router.post(['/logout', '/sessions/revoke'], authenticate, async (req, res, next) => {
     try {
-        const fields = { sessionVersion: require('node:crypto').randomUUID(), twoFactorOtp: null, twoFactorOtpExpires: null };
+        const fields = { sessionVersion: require('node:crypto').randomUUID(), twoFactorOtp: null, twoFactorOtpExpires: null, twoFactorSessionJti: null };
         const update = { $set: fields };
         if (req.path !== '/logout') { fields.apiToken = null; update.$unset = { apiTokenLookupHash: '' }; }
         await require('../users/user.model').User.updateOne({ _id: req.user._id }, update);
@@ -74,14 +74,14 @@ const requireGoogleConfig = (req, res, next) => {
  * @desc   Create a new customer account + send verification email
  * @access Public
  */
-router.post('/register', authLimiter, registerValidation, validate, authController.register);
+router.post('/register', authThrottle('registration'), registerValidation, validate, authController.register);
 
 /**
  * @route  POST /api/auth/login
  * @desc   Authenticate user and get JWT
  * @access Public
  */
-router.post('/login', authLimiter, loginValidation, validate, authController.login);
+router.post('/login', authThrottle('login'), loginValidation, validate, authController.login);
 
 // ─── Email Verification ───────────────────────────────────────────────────────
 
@@ -100,7 +100,7 @@ router.get('/verify-email', authController.verifyEmail);
  */
 router.post(
     '/resend-verification',
-    authLimiter,
+    authThrottle('recovery'),
     [
         body('email')
             .isEmail().withMessage('A valid email address is required.')
@@ -120,7 +120,7 @@ router.post(
 router.get(
     '/google',
     requireGoogleConfig,
-    authLimiter, oauth.start
+    authThrottle('oauth-start'), oauth.start
 );
 
 /**
@@ -131,7 +131,7 @@ router.get(
 router.get(
     '/google/callback',
     requireGoogleConfig,
-    authLimiter, oauth.validateState,
+    authThrottle('oauth-callback'), oauth.validateState,
     passport.authenticate('google', {
         session: false,
         failureRedirect: '/api/auth/google/failure',
@@ -158,29 +158,31 @@ router.get('/google/failure', (req, res) => {
  * @desc   Send email OTP before enabling 2FA
  * @access Private (requires valid JWT)
  */
-router.post('/2fa/generate', authLimiter, authenticate, authController.generate2FA);
+router.post('/2fa/generate', authenticate, authThrottle('mfa-enroll'), authController.generate2FA);
 
 /**
  * @route  POST /api/auth/2fa/enable
  * @desc   Confirm email OTP and activate 2FA for the authenticated user
  * @access Private (requires valid JWT)
  */
-router.post('/2fa/enable', authLimiter, authenticate, enable2FAValidation, validate, authController.enable2FA);
+router.post('/2fa/enable', authenticate, authThrottle('mfa-enroll'), enable2FAValidation, validate, authController.enable2FA);
 
 /**
  * @route  POST /api/auth/2fa/disable
  * @desc   Deactivate 2FA (requires password)
  * @access Private (requires valid JWT)
  */
-router.post('/2fa/disable', authLimiter, authenticate, disable2FAValidation, validate, authController.disable2FA);
+router.post('/2fa/disable', authenticate, authThrottle('mfa-enroll'), disable2FAValidation, validate, authController.disable2FA);
 
 /**
  * @route  POST /api/auth/verify-2fa
  * @desc   Exchange a 2FA temp token + email OTP code for a full auth JWT
  * @access Public (uses temp token in body, not Bearer header)
  */
-router.post('/verify-2fa', authLimiter, verify2FAValidation, validate, authController.verify2FA);
+router.post('/verify-2fa', authThrottle('mfa-verify'), verify2FAValidation, validate, authController.verify2FA);
+router.post('/step-up/request', authenticate, authThrottle('stepup'), authController.requestStepUp);
+router.post('/step-up/verify', authenticate, authThrottle('stepup'), verify2FAValidation, validate, authController.verifyStepUp);
 
-router.post('/2fa/disable-google/request', authLimiter, authenticate, require('../../shared/utils/googleMfaDisable').request);
-router.post('/2fa/disable-google/confirm', authLimiter, authenticate, require('../../shared/utils/googleMfaDisable').confirm);
+router.post('/2fa/disable-google/request', authenticate, authThrottle('recovery'), require('../../shared/utils/googleMfaDisable').request);
+router.post('/2fa/disable-google/confirm', authenticate, authThrottle('recovery'), require('../../shared/utils/googleMfaDisable').confirm);
 module.exports = router;

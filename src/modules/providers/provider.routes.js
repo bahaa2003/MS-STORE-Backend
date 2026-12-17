@@ -160,6 +160,7 @@ router.patch(
  */
 router.post(
     '/products/publish',
+    requirePermission('MANAGE_PRODUCTS'),
     publishProductValidation, validate,
     controller.publishProduct
 );
@@ -171,6 +172,7 @@ router.post(
  */
 router.patch(
     '/products/:productId',
+    requirePermission('MANAGE_PRODUCTS'),
     updatePublishedProductValidation, validate,
     controller.updatePublishedProduct
 );

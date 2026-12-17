@@ -159,6 +159,7 @@ const orderSchema = new mongoose.Schema(
             trim: true,
             default: 'USD',
         },
+        currencyConversionSequenceAtOrder: { type: Number, min: 0, validate: Number.isSafeInteger, immutable: true },
 
         /**
          * The platform exchange rate used to convert USD → user currency

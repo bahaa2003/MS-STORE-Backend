@@ -137,18 +137,25 @@ const createAuditLog = async (params) => {
     try {
         await _write(params);
     } catch (err) {
-        require('../../shared/security/securityEvent').failClosed();
-        // Never propagate — this must never break a caller's flow.
-        // 'client was closed' errors happen when fire-and-forget Promises resolve
-        // after the test suite has torn down the DB connection — safe to ignore.
+        // Ignore known connection teardown errors before invoking failClosed.
         const msg = err.message || '';
-        if (!msg.includes('client was closed') && !msg.includes('connection was destroyed')) {
-            console.error('[AuditLog] Failed to write audit entry:', msg, {
-                action: params.action,
-                entityType: params.entityType,
-                entityId: params.entityId?.toString?.(),
-            });
+        if (
+            msg.includes('client was closed') ||
+            msg.includes('connection was destroyed') ||
+            msg.includes('MongoClientClosedError')
+        ) {
+            console.warn('[AuditLog] Ignoring database shutdown error.');
+            return;
         }
+
+        // Genuine audit persistence failures remain fail-closed.
+        require('../../shared/security/securityEvent').failClosed();
+
+        console.error('[AuditLog] Failed to write audit entry:', msg, {
+            action: params.action,
+            entityType: params.entityType,
+            entityId: params.entityId?.toString?.(),
+        });
     }
 };
 

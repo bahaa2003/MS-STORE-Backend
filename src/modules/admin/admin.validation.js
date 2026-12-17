@@ -75,10 +75,14 @@ const updateUserSchema = Joi.object({
     status: Joi.string().valid('PENDING', 'ACTIVE', 'REJECTED'),
     verified: Joi.boolean(),
     isApiEnabled: Joi.boolean(),
-    creditLimit: Joi.number().min(0).messages({
-        'number.min': 'Credit limit cannot be negative',
-    }),
 }).min(1).messages({ 'object.min': 'At least one field must be provided for update' });
+
+const ASSIGNABLE_PERMISSIONS = [
+    'CONFIRM_ACCOUNTS', 'CONFIRM_ORDERS', 'CONFIRM_TARGET_REQUESTS',
+    'MANAGE_CURRENCIES', 'MANAGE_DEPOSITS', 'MANAGE_GROUPS', 'MANAGE_ORDERS',
+    'MANAGE_PRODUCTS', 'MANAGE_SUPPLIERS', 'MANAGE_TARGETS', 'MANAGE_USERS',
+    'MANAGE_WALLET', 'VIEW_USERS', 'MANAGE_PROVIDER_CREDENTIALS',
+];
 
 const listUsersQuery = Joi.object({
     ...pagination,
@@ -102,8 +106,8 @@ const updateUserRoleSchema = Joi.object({
 
 const updateUserPermissionsSchema = Joi.object({
     permissions: Joi.array().items(
-        Joi.string().trim().uppercase().max(64)
-    ).required().messages({
+        Joi.string().trim().uppercase().valid(...ASSIGNABLE_PERMISSIONS)
+    ).unique().required().messages({
         'any.required': 'Permissions array is required',
     }),
 });

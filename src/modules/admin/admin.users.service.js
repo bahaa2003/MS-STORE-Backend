@@ -70,7 +70,9 @@ const listUsers = async ({
     const normalizedSortBy = typeof sortBy === 'string' && sortBy.trim() ? sortBy.trim() : 'walletBalance';
     const normalizedSortOrder = String(sortOrder || '').trim().toLowerCase() === 'asc' ? 'asc' : 'desc';
 
-    const filter = { deletedAt: null, verified: true };
+    // An omitted verification filter means all non-deleted accounts, including
+    // newly registered customers awaiting email verification.
+    const filter = { deletedAt: null };
     if (status) filter.status = status;
     if (verified != null) filter.verified = verified;
     if (role) filter.role = role;
@@ -91,9 +93,10 @@ const listUsers = async ({
         if (to) filter.createdAt.$lte = new Date(to);
     }
 
-    const sort = normalizedSortBy === 'walletBalance'
-        ? { walletBalance: normalizedSortOrder === 'asc' ? 1 : -1 }
-        : { [normalizedSortBy]: normalizedSortOrder === 'asc' ? 1 : -1 };
+    const direction = normalizedSortOrder === 'asc' ? 1 : -1;
+    // Always resolve equal primary values using the immutable id so pagination
+    // cannot skip or duplicate users between otherwise stable requests.
+    const sort = { [normalizedSortBy]: direction, _id: direction };
 
     const [users, total] = await Promise.all([
         User.find(filter)
@@ -137,6 +140,10 @@ const updateUser = async (id, data, adminId) => {
     const before = user.toObject();
 
     const { name, email, groupId, status, verified, isApiEnabled } = data;
+
+    if (status === 'ACTIVE' && user.status !== 'ACTIVE') {
+        throw new BusinessRuleError('Use the dedicated account approval operation.', 'APPROVAL_ENDPOINT_REQUIRED');
+    }
 
     if (name !== undefined) user.name = name.trim();
     if (status !== undefined) {
@@ -207,11 +214,12 @@ const listDeletedUsers = async ({
     page = 1,
     limit = 100,
 } = {}) => {
-    limit = Math.min(limit, 200);
-    const skip = (page - 1) * limit;
+    const normalizedPage = Number.isFinite(Number(page)) && Number(page) > 0 ? Math.floor(Number(page)) : 1;
+    const normalizedLimit = Math.min(Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 100, 200);
+    const skip = (normalizedPage - 1) * normalizedLimit;
 
     const filter = { deletedAt: { $ne: null } };
-    const sort = { deletedAt: -1 };
+    const sort = { deletedAt: -1, _id: -1 };
 
     const [users, total] = await Promise.all([
         User.find(filter)
@@ -219,13 +227,13 @@ const listDeletedUsers = async ({
             .populate('groupId', 'name percentage')
             .sort(sort)
             .skip(skip)
-            .limit(limit),
+            .limit(normalizedLimit),
         User.countDocuments(filter),
     ]);
 
     return {
         users,
-        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+        pagination: { page: normalizedPage, limit: normalizedLimit, total, pages: Math.ceil(total / normalizedLimit) },
     };
 };
 
@@ -311,64 +319,23 @@ const updateUserRole = async (id, role, adminId) => {
  * a window where the code is changed but the balance still holds the
  * old-currency amount.
  */
-const updateUserCurrency = async (id, currency, adminId) => {
-    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS');
+const updateUserCurrency = async (id, currency, adminId, context = {}) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(adminId, id, 'MANAGE_USERS', { currency });
     const user = await _findOrFail(id);
-    const code = currency.toUpperCase();
-
-    // Same currency → no-op
-    if (user.currency === code) return user;
-
-    // Validate new currency exists and is active
-    const { Currency } = require('../currency/currency.model');
-    const newCurrencyDoc = await Currency.findOne({ code, isActive: true });
-    if (!newCurrencyDoc) {
-        throw new BusinessRuleError(`Currency '${code}' is not active or does not exist.`, 'INVALID_CURRENCY');
+    const code = typeof currency === 'string' ? currency.trim().toUpperCase() : '';
+    const persisted = await User.collection.findOne({ _id: user._id }, { projection: { currency: 1 } });
+    const isolated = process.env.NODE_ENV === 'test' && process.env.SAFE_LOCAL_PRODUCTION_MODE === 'true' && process.env.CURRENCY_CONVERSION_ISOLATED_TEST === 'true' && Boolean(process.env.MONGO_TEST_URI) && process.env.MONGO_URI === process.env.MONGO_TEST_URI && /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\//.test(process.env.MONGO_TEST_URI);
+    const explicitlyEnabled = process.env.NODE_ENV === 'production' && process.env.CURRENCY_CONVERSION_ENABLED === 'true';
+    if (/^[A-Z]{3}$/.test(code) && persisted?.currency === code && (!(isolated || explicitlyEnabled) || !context.operationId)) return user;
+    // Production requires a separately controlled, default-off activation.
+    if (!(isolated || explicitlyEnabled)) {
+        throw new BusinessRuleError('Currency conversion is unavailable pending financial reconciliation.', 'CURRENCY_CONVERSION_RECONCILIATION_REQUIRED');
     }
-
-    // Fetch old currency rate (USD = 1)
-    const oldCode = user.currency || 'USD';
-    let oldRate = 1;
-    if (oldCode !== 'USD') {
-        const oldCurrencyDoc = await Currency.findOne({ code: oldCode });
-        if (oldCurrencyDoc) oldRate = oldCurrencyDoc.platformRate;
-    }
-    const newRate = newCurrencyDoc.platformRate;
-
-    // Convert balance
-    const { convertBalance } = require('../../shared/utils/currencyMath');
-    const previousBalance = user.walletBalance;
-    const newBalance = convertBalance(previousBalance, oldRate, newRate);
-
-    // Atomic update — currency + balance together
-    const previousCurrency = user.currency;
-    const updated = await User.findByIdAndUpdate(
-        id,
-        { $set: { currency: code, walletBalance: newBalance } },
-        { new: true }
-    ).populate('groupId', 'name percentage isActive');
-
-    createAuditLog({
-        actorId: adminId,
-        actorRole: ACTOR_ROLES.ADMIN,
-        action: ADMIN_ACTIONS.USER_UPDATED,
-        entityType: ENTITY_TYPES.USER,
-        entityId: user._id,
-        metadata: {
-            field: 'currency',
-            previousCurrency,
-            newCurrency: code,
-            previousBalance,
-            newBalance,
-            oldRate,
-            newRate,
-        },
+    const result = await require('../../shared/security/atomicCurrencyConversion').convert({
+        accountId: id, targetCurrency: code, operationId: context.operationId, accessToken: context.accessToken,
     });
-
-    return updated;
+    return { ...(await _findOrFail(id)).toObject(), conversion: result };
 };
-
-// ─── Reset Password ───────────────────────────────────────────────────────────
 
 /**
  * Admin reset of a user's password.

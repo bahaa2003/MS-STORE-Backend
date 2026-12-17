@@ -17,7 +17,8 @@ const createProvider = async ({ name, slug, adapterType, baseUrl, apiKey, apiTok
     const existing = await Provider.findOne({ name: new RegExp(`^${require('../../shared/utils/literalSearch')(name)}$`, 'i') });
     if (existing) throw new ConflictError(`A provider named '${name}' already exists.`);
 
-    return Provider.create({ name, slug, adapterType, baseUrl, apiKey, apiToken, syncInterval, isActive, supportedFeatures });
+    if (apiKey != null || apiToken != null) throw new BusinessRuleError('Credential writes require the dedicated administrative credential operation.', 'CREDENTIAL_ROTATION_ENDPOINT_REQUIRED');
+    return Provider.create({ name, slug, adapterType, baseUrl, isActive: isActive && false, syncInterval, supportedFeatures });
 };
 
 const listProviders = async ({ includeInactive = false } = {}) => {
@@ -32,7 +33,7 @@ const getProviderById = async (providerId) => {
 };
 
 const updateProvider = async (providerId, updates) => {
-    const allowed = ['name', 'slug', 'adapterType', 'baseUrl', 'apiKey', 'apiToken', 'syncInterval', 'isActive', 'supportedFeatures'];
+    const allowed = ['name', 'slug', 'adapterType', 'baseUrl', 'syncInterval', 'isActive', 'supportedFeatures'];
     const safe = Object.fromEntries(
         Object.entries(updates).filter(([k]) => allowed.includes(k))
     );
@@ -41,6 +42,7 @@ const updateProvider = async (providerId, updates) => {
 
     const p = await Provider.findById(providerId);
     if (!p) throw new NotFoundError('Provider');
+    if (safe.isActive === true && !(p.apiToken || p.apiKey)) throw new BusinessRuleError('Configure a provider credential before activation.', 'PROVIDER_CREDENTIAL_REQUIRED');
     Object.assign(p, safe);
     await p.save();
     if (!p) throw new NotFoundError('Provider');
