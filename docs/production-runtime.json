@@ -1,0 +1,69 @@
+{
+  "project": "MS-STORE",
+  "port": 5001,
+  "listenerPresent": true,
+  "workingDirectory": "/srv/MS-STORE/backend",
+  "executable": "/opt/ms-node22/bin/node",
+  "user": "site-msstore",
+  "safeEnvironmentSettings": {
+    "NODE_ENV": "production",
+    "SAFE_LOCAL_PRODUCTION_MODE": "false",
+    "BACKGROUND_JOBS_ENABLED": "true",
+    "WHATSAPP_AUTO_INIT": "true"
+  },
+  "environmentVariableNames": [
+    "BACKGROUND_JOBS_ENABLED",
+    "CURRENCY_CONVERSION_ENABLED",
+    "HOME",
+    "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "LANG",
+    "LOGNAME",
+    "MEMORY_PRESSURE_WATCH",
+    "MEMORY_PRESSURE_WRITE",
+    "NODE_ENV",
+    "PATH",
+    "SAFE_LOCAL_PRODUCTION_MODE",
+    "SYSTEMD_EXEC_PID",
+    "USER",
+    "WHATSAPP_AUTO_INIT"
+  ],
+  "systemdService": "ms-store-backend.service",
+  "systemdSettings": [
+    "Restart=always",
+    "RestartUSec=5s",
+    "MemoryMax=infinity",
+    "LimitNOFILE=524288",
+    "WorkingDirectory=/srv/MS-STORE/backend",
+    "User=site-msstore",
+    "Group=site-msstore",
+    "ActiveState=active"
+  ],
+  "nginxRouting": [
+    {
+      "serverNames": [
+        "ms-stor.com",
+        "www.ms-stor.com"
+      ],
+      "roots": [
+        "/var/www/ms-store"
+      ],
+      "loopbackProxyTargets": [
+        "http://localhost:5001",
+        "http://localhost:5001",
+        "http://localhost:5001",
+        "http://localhost:5001/uploads/"
+      ]
+    },
+    {
+      "serverNames": [
+        "ms-stor.com",
+        "www.ms-stor.com"
+      ],
+      "roots": [],
+      "loopbackProxyTargets": []
+    }
+  ],
+  "scope": "Partial production runtime inventory. Secrets and full deployment configurations excluded.",
+  "githubBaseCommit": "b7ee0ea52a3963afb607dd445ea10015f0bbe897"
+}
