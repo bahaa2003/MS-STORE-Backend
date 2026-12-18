@@ -15,6 +15,8 @@ const { apiLimiter, compatApiLimiter } = require('./shared/middlewares/rateLimit
 
 // ── Module Routers ────────────────────────────────────────────────────────────
 const authRoutes = require('./modules/auth/auth.routes');
+const maintenanceRoutes = require('./modules/maintenance/maintenance.routes');
+const maintenanceGate = require('./shared/middlewares/maintenanceGate');
 const userRoutes = require('./modules/users/user.routes');
 const groupRoutes = require('./modules/groups/group.routes');
 const productRoutes = require('./modules/products/product.routes');
@@ -168,7 +170,11 @@ app.use(API_PREFIX, (req, res, next) => {
     if (req.path === '/client/api' || req.path.startsWith('/client/api/')) return next();
     return apiLimiter(req, res, next);
 });
-app.use('/client/api', compatApiLimiter, clientCompatRoutes);
+app.use('/client/api', compatApiLimiter, maintenanceGate, clientCompatRoutes);
+
+// Keep the status endpoint reachable so administrators can always switch maintenance off.
+app.use(`${API_PREFIX}/maintenance`, maintenanceRoutes);
+app.use(API_PREFIX, maintenanceGate);
 
 app.use(`${API_PREFIX}/auth`, authRoutes);
 app.use(`${API_PREFIX}/users`, userRoutes);
@@ -179,7 +185,7 @@ app.use(`${API_PREFIX}/wallet`, walletRoutes);
 app.use(`${API_PREFIX}/audit`, auditRoutes);
 app.use(`${API_PREFIX}/deposits`, depositRoutes);
 app.use(`${API_PREFIX}/providers`, providerRoutes);
-app.use(`${API_PREFIX}/client/api`, compatApiLimiter, clientCompatRoutes);
+app.use(`${API_PREFIX}/client/api`, compatApiLimiter, maintenanceGate, clientCompatRoutes);
 
 // ── User Panel ─────────────────────────────────────────────────────────────────
 app.use(`${API_PREFIX}/me`, meRoutes);
