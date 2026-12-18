@@ -50,8 +50,30 @@ router.post(['/logout', '/sessions/revoke'], authenticate, async (req, res, next
         const update = { $set: fields };
         if (req.path !== '/logout') { fields.apiToken = null; update.$unset = { apiTokenLookupHash: '' }; }
         await require('../users/user.model').User.updateOne({ _id: req.user._id }, update);
+        await require('./loginSession.model').LoginSession.updateMany({ userId: req.user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
         await require('../../shared/security/securityEvent').write('AUTH_SESSIONS_REVOKED', 'SUCCESS', { logout: req.path === '/logout' });
         res.json({ success: true });
+    } catch (error) { next(error); }
+});
+
+// ── Device sessions (privileged accounts) ─────────────────────────────────────
+const { LoginSession, deviceLabel } = require('./loginSession.model');
+router.get('/sessions', authenticate, async (req, res, next) => {
+    try {
+        const rows = await LoginSession.find({ userId: req.user._id, revokedAt: null, expiresAt: { $gt: new Date() } }).sort({ lastActive: -1 }).limit(50).lean();
+        res.set('Cache-Control', 'no-store').json({ success: true, data: rows.map((row) => ({
+            id: String(row._id), device: deviceLabel(row.agent), lastActive: row.lastActive, createdAt: row.createdAt,
+            current: String(row._id) === String(req.auth?.sid || ''),
+        })) });
+    } catch (error) { next(error); }
+});
+router.delete('/sessions/:id', authenticate, async (req, res, next) => {
+    try {
+        const id = req.params.id === 'current' ? String(req.auth?.sid || '') : req.params.id;
+        if (!/^[a-f0-9]{24}$/.test(id)) return res.status(404).json({ success: false, message: 'Session not found.' });
+        const result = await LoginSession.updateOne({ _id: id, userId: req.user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+        await require('../../shared/security/securityEvent').write('AUTH_DEVICE_SESSION_REVOKED', 'SUCCESS', { sessionId: id });
+        res.set('Cache-Control', 'no-store').json({ success: true, data: { revoked: result.modifiedCount === 1 } });
     } catch (error) { next(error); }
 });
 

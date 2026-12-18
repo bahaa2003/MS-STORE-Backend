@@ -55,7 +55,7 @@ const recordMfaEvent = async (user, outcome) => {
 };
 
 /** Sign full-session JWT for a user. */
-const signToken = async (user, mfaVerified = false, absoluteExp = null) => require('../../shared/security/tokens').sign(user, 'access', { mfaVerified, absoluteExp });
+const signToken = async (user, mfaVerified = false, absoluteExp = null, sid = null) => require('../../shared/security/tokens').sign(user, 'access', { mfaVerified, absoluteExp, sid });
 
 /**
  * Sign a short-lived temporary JWT for 2FA-pending sessions.
@@ -679,7 +679,22 @@ const verify2FA = async (tempToken, code, sourceAuth = null) => {
     // 4. Issue full JWT
     const context = require('../../shared/security/requestContext').current();
     if (context) context.actor = user;
-    const fullToken = await signToken(consumed, true, decoded.max_session_exp ?? null);
+    // Register this sign-in as a device session (a step-up keeps the session it came from).
+    const { LoginSession } = require('./loginSession.model');
+    let sid = sourceAuth?.sid && /^[a-f0-9]{24}$/.test(String(sourceAuth.sid)) ? String(sourceAuth.sid) : null;
+    let createdSession = null;
+    if (!sid) {
+        createdSession = await LoginSession.create({
+            userId: user._id, agent: String(context?.agent || '').slice(0, 512), ip: context?.ip || null,
+            expiresAt: new Date((decoded.max_session_exp ? decoded.max_session_exp * 1000 : Date.now() + 30 * 86400000)),
+        });
+        sid = String(createdSession._id);
+    }
+    const fullToken = await signToken(consumed, true, decoded.max_session_exp ?? null, sid);
+    if (createdSession) {
+        const exp = require('jsonwebtoken').decode(fullToken)?.exp;
+        if (exp) await LoginSession.updateOne({ _id: createdSession._id }, { $set: { expiresAt: new Date(exp * 1000) } });
+    }
 
     createAuditLog({
         actorId: user._id,

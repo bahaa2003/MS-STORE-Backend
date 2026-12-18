@@ -13,6 +13,7 @@ const sign = (user, purpose = 'access', proof = {}) => {
     const payload = {
     id: String(user._id), role: user.role, purpose, sv: String(user.sessionVersion || '0'),
     auth_time: now, mfa: purpose === 'access' && requiresMfa(user),
+    ...(purpose === 'access' && /^[a-f0-9]{24}$/.test(String(proof.sid || '')) ? { sid: String(proof.sid) } : {}),
     ...(['2fa-pending', 'step-up-pending'].includes(purpose) && absoluteExp != null ? { max_session_exp: absoluteExp } : {}),
     ...(purpose === 'step-up-pending' && proof.sessionJti ? { source_session_jti: String(proof.sessionJti) } : {}),
     };

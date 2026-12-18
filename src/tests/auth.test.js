@@ -496,6 +496,10 @@ describe('[6] Email OTP 2FA', () => {
         expect(result.token.split('.')).toHaveLength(3);
         expect(result.user.email).toBe(user.email);
 
+        const { LoginSession } = require('../modules/auth/loginSession.model');
+        const sid = require('jsonwebtoken').decode(result.token).sid;
+        expect(await LoginSession.countDocuments({ _id: sid, userId: user._id, revokedAt: null })).toBe(1);
+
         const dbUser = await User.findById(user._id)
             .select('+twoFactorOtp +twoFactorOtpExpires');
 

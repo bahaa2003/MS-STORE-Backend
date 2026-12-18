@@ -60,6 +60,16 @@ const authenticate = catchAsync(async (req, res, next) => {
         if (error.statusCode === 401) sessionFailure(error);
         throw error;
     }
+    // 4b. Device session: a token bound to a revoked/expired device session is dead
+    // even though the account-wide sessionVersion is unchanged. Tokens without sid
+    // (issued before this feature) stay valid until their own expiry.
+    if (decoded.sid) {
+        const { LoginSession } = require('../../modules/auth/loginSession.model');
+        const now = new Date();
+        const live = await LoginSession.findOne({ _id: decoded.sid, userId: currentUser._id, revokedAt: null, expiresAt: { $gt: now } }).select('lastActive').lean();
+        if (!live) sessionFailure(new AuthenticationError('This device session was ended. Please log in again.'));
+        if (now - live.lastActive >= 60000) await LoginSession.updateOne({ _id: decoded.sid }, { $max: { lastActive: now } });
+    }
     req.auth = decoded;
     // 5. Attach to request
     req.user = currentUser;
