@@ -97,7 +97,8 @@ app.use((req, res, next) => {
     next();
 });
 app.use((req, res, next) => {
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.path.startsWith('/api/auth/')) {
+    const currencyChange = req.method === 'PATCH' && /^\/api\/admin\/users\/[a-fA-F0-9]{24}\/currency\/?$/.test(req.path); // owner decision: not frozen
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.path.startsWith('/api/auth/') && !currencyChange) {
         try { require('./shared/security/emergency').assertExecutionAllowed(); } catch (error) { return next(error); }
     }
     next();

@@ -1,6 +1,6 @@
 'use strict';
 // End-to-end check of PATCH /api/admin/users/:id/currency with every security
-// control active (MFA, recent auth, idempotency, journal indexes, transactions).
+// owner decision (OTP/flag/freeze gates removed for this one operation; auth + role + permission remain).
 process.env.CURRENCY_CONVERSION_ISOLATED_TEST = 'true';
 jest.mock('../services/email.service', () => ({ sendTwoFactorOtpEmail: jest.fn().mockResolvedValue(), sendVerificationEmail: jest.fn().mockResolvedValue() }));
 const http = require('node:http');
@@ -38,25 +38,27 @@ afterAll(async () => { await new Promise((resolve) => server.close(resolve)); aw
 
 const adminToken = (admin, overrides = {}) => jwt.sign({ id: String(admin._id), purpose: 'access', mfa: true, sv: String(admin.sessionVersion), auth_time: Math.floor(Date.now() / 1000), ...overrides }, config.jwt.secret, { issuer: 'ms-store', audience: 'ms-store-api', expiresIn: '15m' });
 
-test('admin with MFA and recent login converts a customer currency and balances atomically', async () => {
+test('owner decision: currency change needs no OTP step, no env flag and ignores the emergency freeze', async () => {
     const admin = await helpers.createAdmin(); const { customer } = await helpers.createCustomerWithGroup({ walletBalance: 100, currency: 'USD' });
-    const res = await request('PATCH', `/api/admin/users/${customer._id}/currency`, tokens.sign(admin, 'access', { mfaVerified: true }), { currency: 'SAR' }, { 'Idempotency-Key': 'conv-op-0001' });
+    delete process.env.CURRENCY_CONVERSION_ISOLATED_TEST; process.env.FINANCIAL_EMERGENCY_MODE = 'true';
+    const stale = adminToken(admin, { auth_time: Math.floor(Date.now() / 1000) - 3600 }); // old login, would be REAUTH_REQUIRED before
+    const res = await request('PATCH', `/api/admin/users/${customer._id}/currency`, stale, { currency: 'SAR' });
     expect(res.status).toBe(200);
     const after = await User.findById(customer._id);
     expect(after.currency).toBe('SAR'); expect(after.walletBalance).toBe(375);
-    expect(await Journal.countDocuments({ accountId: customer._id })).toBe(1);
-    // Replay with the same key must not convert twice.
-    const replay = await request('PATCH', `/api/admin/users/${customer._id}/currency`, tokens.sign(admin, 'access', { mfaVerified: true }), { currency: 'SAR' }, { 'Idempotency-Key': 'conv-op-0001' });
-    expect(replay.status).toBe(200);
-    expect((await User.findById(customer._id)).walletBalance).toBe(375);
-    expect(await Journal.countDocuments({ accountId: customer._id })).toBe(1);
+    // same currency again is a no-op
+    const again = await request('PATCH', `/api/admin/users/${customer._id}/currency`, stale, { currency: 'SAR' });
+    expect(again.status).toBe(200); expect((await User.findById(customer._id)).walletBalance).toBe(375);
+    // other financial writes stay frozen
+    const blocked = await request('POST', `/api/admin/wallets/${customer._id}/add`, stale, { amount: 5 }, { 'Idempotency-Key': 'frozen-op-0001' });
+    expect(blocked.status).toBe(503);
 });
 
-test('conversion is refused without MFA and without recent authentication', async () => {
-    const admin = await helpers.createAdmin(); const { customer } = await helpers.createCustomerWithGroup({ walletBalance: 100, currency: 'USD' });
-    const noMfa = await request('PATCH', `/api/admin/users/${customer._id}/currency`, adminToken(admin, { mfa: false }), { currency: 'SAR' }, { 'Idempotency-Key': 'conv-op-0002' });
-    const stale = await request('PATCH', `/api/admin/users/${customer._id}/currency`, adminToken(admin, { auth_time: Math.floor(Date.now() / 1000) - 600 }), { currency: 'SAR' }, { 'Idempotency-Key': 'conv-op-0003' });
-    expect(noMfa.status).toBe(401); expect(noMfa.body.code).toBe('AUTHENTICATION_ERROR');
-    expect(stale.status).toBe(401); expect(stale.body.code).toBe('REAUTH_REQUIRED');
+test('currency change still requires an authenticated administrator', async () => {
+    const { customer } = await helpers.createCustomerWithGroup({ walletBalance: 100, currency: 'USD' });
+    const anonymous = await request('PATCH', `/api/admin/users/${customer._id}/currency`, null, { currency: 'SAR' });
+    expect(anonymous.status).toBe(401);
+    const asCustomer = await request('PATCH', `/api/admin/users/${customer._id}/currency`, tokens.sign(customer, 'access', {}), { currency: 'SAR' });
+    expect([401, 403]).toContain(asCustomer.status);
     expect((await User.findById(customer._id)).currency).toBe('USD');
 });

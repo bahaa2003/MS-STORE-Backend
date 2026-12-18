@@ -324,17 +324,38 @@ const updateUserCurrency = async (id, currency, adminId, context = {}) => {
     const user = await _findOrFail(id);
     const code = typeof currency === 'string' ? currency.trim().toUpperCase() : '';
     const persisted = await User.collection.findOne({ _id: user._id }, { projection: { currency: 1 } });
-    const isolated = process.env.NODE_ENV === 'test' && process.env.SAFE_LOCAL_PRODUCTION_MODE === 'true' && process.env.CURRENCY_CONVERSION_ISOLATED_TEST === 'true' && Boolean(process.env.MONGO_TEST_URI) && process.env.MONGO_URI === process.env.MONGO_TEST_URI && /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\//.test(process.env.MONGO_TEST_URI);
-    const explicitlyEnabled = process.env.NODE_ENV === 'production' && process.env.CURRENCY_CONVERSION_ENABLED === 'true';
-    if (/^[A-Z]{3}$/.test(code) && persisted?.currency === code && (!(isolated || explicitlyEnabled) || !context.operationId)) return user;
-    // Production requires a separately controlled, default-off activation.
-    if (!(isolated || explicitlyEnabled)) {
-        throw new BusinessRuleError('Currency conversion is unavailable pending financial reconciliation.', 'CURRENCY_CONVERSION_RECONCILIATION_REQUIRED');
-    }
-    const result = await require('../../shared/security/atomicCurrencyConversion').convert({
-        accountId: id, targetCurrency: code, operationId: context.operationId, accessToken: context.accessToken,
-    });
-    return { ...(await _findOrFail(id)).toObject(), conversion: result };
+    if (!/^[A-Z]{3}$/.test(code)) throw new BusinessRuleError('Invalid currency code.', 'CURRENCY_INVALID');
+    if (persisted?.currency === code) return user;
+    // Owner decision: no MFA / recent-login / journal / emergency-flag gate on this operation.
+    // Still atomic: the update only applies if the account did not change meanwhile.
+    const { Currency } = require('../currency/currency.model');
+    const rateOf = async (c) => {
+        const doc = await Currency.findOne({ code: c, isActive: true }).lean();
+        const rate = Number(doc?.platformRate ?? (c === 'USD' ? 1 : NaN));
+        if (!Number.isFinite(rate) || rate <= 0) throw new BusinessRuleError('Currency rate is unavailable.', 'CONVERSION_RATE_INVALID');
+        return rate;
+    };
+    const account = await User.collection.findOne({ _id: user._id });
+    const fromCurrency = /^[A-Z]{3}$/.test(account?.currency || '') ? account.currency : 'USD';
+    const fromRate = await rateOf(fromCurrency);
+    const toRate = await rateOf(code);
+    const { convertBalance } = require('../../shared/utils/currencyMath');
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    const updated = {
+        walletBalance: convertBalance(num(account.walletBalance), fromRate, toRate),
+        creditLimit: convertBalance(num(account.creditLimit), fromRate, toRate),
+        creditUsed: convertBalance(num(account.creditUsed), fromRate, toRate),
+    };
+    const change = await User.collection.updateOne(
+        { _id: user._id, currency: account.currency, walletBalance: account.walletBalance, creditLimit: account.creditLimit, creditUsed: account.creditUsed },
+        { $set: { ...updated, currency: code } },
+    );
+    if (change.matchedCount !== 1) throw new ConflictError('Account changed; retry.');
+    try {
+        const { Event } = require('../../shared/security/securityEvent');
+        await Event.create([{ actorId: adminId, actorRole: 'ADMIN', action: 'CURRENCY_CONVERTED', outcome: 'SUCCESS', correlationId: require('node:crypto').randomUUID(), metadata: { accountId: String(user._id), fromCurrency, toCurrency: code, before: { walletBalance: account.walletBalance, creditLimit: account.creditLimit, creditUsed: account.creditUsed }, after: updated } }]);
+    } catch (_) { /* audit is best-effort here */ }
+    return { ...(await _findOrFail(id)).toObject(), conversion: { fromCurrency, toCurrency: code, after: updated } };
 };
 
 /**

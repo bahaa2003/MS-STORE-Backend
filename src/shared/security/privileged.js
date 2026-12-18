@@ -12,6 +12,9 @@ const guard = async (req, res, next) => {
         if (req.method === 'GET' || req.method === 'HEAD') return next();
         if (['/api/auth/logout', '/api/auth/sessions/revoke', '/api/auth/step-up/request', '/api/auth/step-up/verify'].includes(req.originalUrl.split('?')[0])) return next();
         if (!['ADMIN', 'SUPERVISOR'].includes(req.user?.role)) return next();
+        // Owner decision: changing a user's currency needs no OTP/MFA/recent-login step.
+        // Authentication, the ADMIN/SUPERVISOR role and MANAGE_USERS+MANAGE_WALLET permissions still apply.
+        if (req.method === 'PATCH' && /^\/api\/admin\/users\/[a-fA-F0-9]{24}\/currency\/?$/.test(req.originalUrl.split('?')[0])) return next();
         const path = req.originalUrl.split('?')[0];
 
         const personalPurchase =
