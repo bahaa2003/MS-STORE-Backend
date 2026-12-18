@@ -86,18 +86,23 @@ describe('SAFE_LOCAL_PRODUCTION_MODE', () => {
         expect(Client).not.toHaveBeenCalled(); expect(initialize).not.toHaveBeenCalled(); expect(sendMessage).not.toHaveBeenCalled();
     });
 
-    test('normal default startup behavior remains when safe mode is false', async () => {
+    test('normal startup enables jobs but leaves WhatsApp opt-in', async () => {
         const dependencies = await startWithMocks({ safe: 'false' });
         expect(dependencies.fulfillment.start).toHaveBeenCalledTimes(1);
         expect(dependencies.providerSync.start).toHaveBeenCalledTimes(1);
-        expect(dependencies.whatsapp.initializeWhatsAppClient).toHaveBeenCalledTimes(1);
+        expect(dependencies.whatsapp.initializeWhatsAppClient).not.toHaveBeenCalled();
     });
 
     test('legacy flags independently disable jobs or WhatsApp auto-init', async () => {
         let dependencies = await startWithMocks({ safe: 'false', jobs: 'false' });
-        expect(dependencies.fulfillment.start).not.toHaveBeenCalled(); expect(dependencies.providerSync.start).not.toHaveBeenCalled(); expect(dependencies.whatsapp.initializeWhatsAppClient).toHaveBeenCalledTimes(1);
+        expect(dependencies.fulfillment.start).not.toHaveBeenCalled(); expect(dependencies.providerSync.start).not.toHaveBeenCalled(); expect(dependencies.whatsapp.initializeWhatsAppClient).not.toHaveBeenCalled();
         jest.resetModules(); jest.clearAllMocks();
         dependencies = await startWithMocks({ safe: 'false', whatsapp: 'false' });
         expect(dependencies.fulfillment.start).toHaveBeenCalledTimes(1); expect(dependencies.providerSync.start).toHaveBeenCalledTimes(1); expect(dependencies.whatsapp.initializeWhatsAppClient).not.toHaveBeenCalled();
+    });
+
+    test('WhatsApp initializes only with explicit opt-in outside safe mode', async () => {
+        const dependencies = await startWithMocks({ safe: 'false', whatsapp: 'true' });
+        expect(dependencies.whatsapp.initializeWhatsAppClient).toHaveBeenCalledTimes(1);
     });
 });

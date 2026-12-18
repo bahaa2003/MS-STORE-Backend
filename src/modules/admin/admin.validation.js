@@ -75,6 +75,7 @@ const updateUserSchema = Joi.object({
     status: Joi.string().valid('PENDING', 'ACTIVE', 'REJECTED'),
     verified: Joi.boolean(),
     isApiEnabled: Joi.boolean(),
+    referralEnabled: Joi.boolean(),
 }).min(1).messages({ 'object.min': 'At least one field must be provided for update' });
 
 const ASSIGNABLE_PERMISSIONS = [
@@ -124,6 +125,44 @@ const updateCreditLimitSchema = Joi.object({
         'number.min': 'Credit limit cannot be negative',
         'any.required': 'creditLimit is required',
     }),
+});
+
+const updateReferralCommissionOverrideSchema = Joi.object({
+    percent: Joi.number().min(0).max(50).allow(null).required().messages({
+        'number.min': 'Referral commission percent cannot be negative',
+        'number.max': 'Referral commission percent cannot exceed 50',
+        'any.required': 'percent is required',
+    }),
+});
+
+const listReferralAgentsQuerySchema = Joi.object({
+    ...pagination,
+    search: Joi.string().trim().max(128).allow('', null),
+});
+
+const listReferralPayoutsQuerySchema = Joi.object({
+    ...pagination,
+    status: Joi.string().trim().uppercase().valid('PENDING', 'PAID', 'REJECTED'),
+    method: Joi.string().trim().valid('wallet', 'wallet_credit', 'WALLET_CREDIT', 'manual_external', 'MANUAL_EXTERNAL', 'vodafone', 'vodafone_cash', 'instapay', 'bank', 'bank_transfer', 'usdt', 'other'),
+    currency: Joi.string().trim().uppercase().pattern(/^[A-Z]{3}$/),
+    search: Joi.string().trim().max(128).allow('', null),
+    from: Joi.date().iso(),
+    to: Joi.date().iso().min(Joi.ref('from')),
+});
+
+const rejectReferralPayoutSchema = Joi.object({
+    reason: Joi.string().trim().min(1).max(500),
+    rejectionReason: Joi.string().trim().min(1).max(500),
+    adminNotes: Joi.string().trim().min(1).max(500),
+}).or('reason', 'rejectionReason', 'adminNotes').messages({
+    'object.missing': 'A rejection reason is required',
+});
+
+const markReferralPayoutPaidSchema = Joi.object({
+    externalTransactionReference: Joi.string().trim().max(160).allow('', null),
+    reference: Joi.string().trim().max(160).allow('', null),
+    transactionReference: Joi.string().trim().max(160).allow('', null),
+    transactionId: Joi.string().trim().max(160).allow('', null),
 });
 
 const resetUserPasswordSchema = Joi.object({
@@ -355,6 +394,11 @@ module.exports = {
         listUsersQuery,
         updateUserRole: updateUserRoleSchema,
         updateUserCurrency: updateUserCurrencySchema,
+        updateReferralCommissionOverride: updateReferralCommissionOverrideSchema,
+        listReferralAgentsQuery: listReferralAgentsQuerySchema,
+        listReferralPayoutsQuery: listReferralPayoutsQuerySchema,
+        rejectReferralPayout: rejectReferralPayoutSchema,
+        markReferralPayoutPaid: markReferralPayoutPaidSchema,
         updateCreditLimit: updateCreditLimitSchema,
         resetUserPassword: resetUserPasswordSchema,
         updateUserAvatar: updateUserAvatarSchema,

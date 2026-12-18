@@ -1,6 +1,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
+const { generateReferralCode } = require('../../shared/utils/referralCode');
 const bcrypt = require('bcryptjs');
 const config = require('../../config/config');
 
@@ -230,6 +231,58 @@ const userSchema = new mongoose.Schema(
             min: [0, 'Credit used cannot be negative'],
         },
 
+        // ── Referral program (ported from KM) ───────────────────────────────
+        referralEnabled: { type: Boolean, default: false },
+
+        referralCode: {
+            type: String,
+            unique: true,
+            sparse: true,
+            uppercase: true,
+            trim: true,
+            immutable: true,
+            match: [/^[A-Z0-9]{6,32}$/, 'referralCode must be 6-32 uppercase letters or digits'],
+        },
+
+        referredBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'User',
+            default: null,
+            immutable: true,
+            index: true,
+        },
+
+        referredAt: {
+            type: Date,
+            default: null,
+            immutable: true,
+        },
+
+        referralEligibleUntil: {
+            type: Date,
+            default: null,
+            immutable: true,
+            index: true,
+        },
+
+        referralCommissionPercentOverride: {
+            type: Number,
+            default: null,
+            min: [0, 'Referral commission override cannot be negative'],
+            max: [50, 'Referral commission override cannot exceed 50%'],
+            validate: {
+                validator(value) {
+                    return value === null || value === undefined || Number.isFinite(value);
+                },
+                message: 'Referral commission override must be a finite number',
+            },
+        },
+
+        referralCommissionStoppedAt: {
+            type: Date,
+            default: null,
+        },
+
         // ── Canonical B2B API access ────────────────────────────────────────
         isApiEnabled: {
             type: Boolean,
@@ -306,6 +359,11 @@ const userSchema = new mongoose.Schema(
 // ─── Indexes ────────────────────────────────────────────────────────────────
 // Note: email already has a unique index from unique:true in the field definition
 const financialFields = ['walletBalance', 'creditUsed', 'creditLimit'];
+userSchema.pre('validate', function generateReferralCodeOnCreate(next) {
+    if (this.isNew && !this.referralCode) this.referralCode = generateReferralCode();
+    next();
+});
+
 userSchema.pre('save', function financialEmergency(next) {
     if (financialFields.some((key) => this.isModified(key))) require('../../shared/security/emergency').assertExecutionAllowed();
     next();

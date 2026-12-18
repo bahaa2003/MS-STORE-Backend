@@ -33,6 +33,12 @@ const requireActiveUser = require('../../shared/middlewares/requireActiveUser');
 const { createUpload } = require('../../shared/middlewares/upload');
 const { body, param, query } = require('express-validator');
 const validate = require('../../shared/middlewares/validate');
+const catchAsync = require('../../shared/utils/catchAsync');
+const { sendSuccess, sendPaginated } = require('../../shared/utils/apiResponse');
+const referralCommissionService = require('../referrals/referralCommission.service');
+const referralDashboardService = require('../referrals/referralDashboard.service');
+const referralPayoutController = require('../referralPayouts/referralPayout.controller');
+const referralPayoutService = require('../referralPayouts/referralPayout.service');
 
 const depositUpload = createUpload('deposits');
 
@@ -176,6 +182,58 @@ router.get(
     [param('id').isMongoId().withMessage('Invalid deposit ID')],
     validate,
     me.getDeposit
+);
+
+// ─── Referrals ────────────────────────────────────────────────────────────────
+
+router.use(['/referrals', '/referral-commissions', '/referral-payouts', '/referral-payout-methods'], (req, res, next) => {
+    if (!req.user.referralEnabled) return res.status(403).json({ success: false, message: 'Referral access is not enabled.' });
+    return next();
+});
+
+router.get('/referrals/dashboard', catchAsync(async (req, res) => {
+    const dashboard = await referralDashboardService.getCustomerReferralDashboard(req.user._id, { limit: req.query.limit });
+    sendSuccess(res, { dashboard }, 'Referral dashboard retrieved');
+}));
+
+router.get('/referral-payout-methods', catchAsync(async (_req, res) => {
+    const methods = await referralDashboardService.getReferralPayoutMethods({ activeOnly: true });
+    sendSuccess(res, { methods }, 'Referral payout methods retrieved');
+}));
+
+router.get('/referral-commissions', catchAsync(async (req, res) => {
+    const result = await referralCommissionService.listReferralCommissionsForReferrer(req.user._id, {
+        page: req.query.page, limit: req.query.limit, status: req.query.status, currency: req.query.currency,
+    });
+    sendPaginated(res, result.commissions, result.pagination, 'Referral commissions retrieved');
+}));
+
+router.get('/referral-commissions/summary', catchAsync(async (req, res) => {
+    const [summary, grouped] = await Promise.all([
+        referralCommissionService.getReferralCommissionSummaryForReferrer(req.user._id),
+        referralPayoutService.buildSummaryGroups(req.user._id),
+    ]);
+    sendSuccess(res, { summary, ...grouped }, 'Referral commission summary retrieved');
+}));
+
+router.post('/referral-payouts', catchAsync(referralPayoutController.createMyPayout));
+router.get(
+    '/referral-payouts',
+    [
+        query('page').optional().isInt({ min: 1 }),
+        query('limit').optional().isInt({ min: 1, max: 100 }),
+        query('status').optional().isString().trim(),
+        query('method').optional().isString().trim(),
+        query('currency').optional().isString().trim().isLength({ min: 3, max: 3 }),
+    ],
+    validate,
+    catchAsync(referralPayoutController.listMyPayouts)
+);
+router.get(
+    '/referral-payouts/:id',
+    [param('id').isMongoId().withMessage('Invalid payout ID')],
+    validate,
+    catchAsync(referralPayoutController.getMyPayout)
 );
 
 module.exports = router;

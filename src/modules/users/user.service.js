@@ -202,7 +202,9 @@ const rejectUser = async (targetUserId, adminId, auditContext = null) => {
  * Activation lifecycle is intentionally handled via approveUser/rejectUser
  * so that all audit fields (approvedBy/At, rejectedBy/At) are always set correctly.
  */
-const updateUser = async (id, { groupId, creditLimit, name }) => {
+const updateUser = async (id, { groupId, creditLimit, name }, actorId) => {
+    await require('../../shared/security/accountAuthorization').authorizeMutation(actorId, id, 'MANAGE_USERS',
+        creditLimit === undefined ? {} : { creditLimit });
     const user = await User.findById(id);
     if (!user) throw new NotFoundError('User');
 

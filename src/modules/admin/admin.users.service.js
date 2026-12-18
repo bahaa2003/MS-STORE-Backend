@@ -139,7 +139,7 @@ const updateUser = async (id, data, adminId) => {
     const user = await _findOrFail(id);
     const before = user.toObject();
 
-    const { name, email, groupId, status, verified, isApiEnabled } = data;
+    const { name, email, groupId, status, verified, isApiEnabled, referralEnabled } = data;
 
     if (status === 'ACTIVE' && user.status !== 'ACTIVE') {
         throw new BusinessRuleError('Use the dedicated account approval operation.', 'APPROVAL_ENDPOINT_REQUIRED');
@@ -158,6 +158,12 @@ const updateUser = async (id, data, adminId) => {
     }
     if (verified !== undefined) user.verified = verified;
     if (isApiEnabled !== undefined) user.isApiEnabled = Boolean(isApiEnabled);
+    if (referralEnabled !== undefined) {
+        user.referralEnabled = Boolean(referralEnabled);
+        if (user.referralEnabled && !user.referralCode) {
+            user.referralCode = require('../../shared/utils/referralCode').generateReferralCode();
+        }
+    }
     if (groupId !== undefined) user.groupId = groupId;
 
     if (email !== undefined && email !== user.email) {

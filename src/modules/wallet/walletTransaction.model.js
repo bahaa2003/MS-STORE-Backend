@@ -21,6 +21,14 @@ const TRANSACTION_STATUS = Object.freeze({
     FAILED: 'FAILED',
 });
 
+const WALLET_TRANSACTION_SOURCE_TYPES = Object.freeze({
+    ORDER: 'ORDER',
+    DEPOSIT: 'DEPOSIT',
+    REFERRAL_PAYOUT: 'REFERRAL_PAYOUT',
+    TARGET_ORDER: 'TARGET_ORDER',
+    ADMIN_ADJUSTMENT: 'ADMIN_ADJUSTMENT',
+});
+
 const walletTransactionSchema = new mongoose.Schema(
     {
         userId: {
@@ -62,6 +70,11 @@ const walletTransactionSchema = new mongoose.Schema(
             default: null,
         },
 
+        // Idempotent source of the entry (e.g. a referral payout). sourceKey is unique when present.
+        sourceType: { type: String, enum: Object.values(WALLET_TRANSACTION_SOURCE_TYPES), default: null, index: true },
+        sourceId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
+        sourceKey: { type: String, trim: true, default: null, maxlength: [160, 'sourceKey cannot exceed 160 characters'] },
+
         status: {
             type: String,
             enum: Object.values(TRANSACTION_STATUS),
@@ -83,6 +96,11 @@ const walletTransactionSchema = new mongoose.Schema(
 walletTransactionSchema.index({ userId: 1, createdAt: -1 });
 walletTransactionSchema.index({ reference: 1 });
 
+walletTransactionSchema.index(
+    { sourceKey: 1 },
+    { unique: true, partialFilterExpression: { sourceKey: { $type: 'string' } }, name: 'unique_wallet_transaction_source_key' }
+);
+
 for (const operation of ['save', 'findOneAndUpdate', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'insertMany']) {
     walletTransactionSchema.pre(operation, function emergencyGuard(next) {
         require('../../shared/security/emergency').assertExecutionAllowed();
@@ -91,4 +109,4 @@ for (const operation of ['save', 'findOneAndUpdate', 'updateOne', 'updateMany', 
 }
 const WalletTransaction = mongoose.model('WalletTransaction', walletTransactionSchema);
 
-module.exports = { WalletTransaction, TRANSACTION_TYPES, TRANSACTION_STATUS };
+module.exports = { WalletTransaction, TRANSACTION_TYPES, TRANSACTION_STATUS, WALLET_TRANSACTION_SOURCE_TYPES };

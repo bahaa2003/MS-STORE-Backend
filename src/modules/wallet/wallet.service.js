@@ -25,6 +25,9 @@ const _createTransactionRecord = async ({
     currency,
     originalCurrency,
     originalAmount,
+    sourceType = null,
+    sourceId = null,
+    sourceKey = null,
     session,
 }) => {
     const doc = {
@@ -36,6 +39,7 @@ const _createTransactionRecord = async ({
         reference,
         status: 'COMPLETED',
         description,
+        ...(sourceType ? { sourceType, sourceId, sourceKey: sourceKey || null } : {}),
         ...(currency ? { currency, originalCurrency, originalAmount } : {}),
     };
 
@@ -287,7 +291,13 @@ const refundWalletAtomic = async ({
  * Atomically credit a flat amount directly to a user's walletBalance.
  * Session is optional — works on standalone MongoDB instances.
  */
-const creditWalletDirect = async ({ userId, amount, reference = null, description = '', session }) => {
+const runTestHook = async (hook, payload) => {
+    if (!hook) return;
+    if (process.env.NODE_ENV !== 'test') throw new Error('Wallet test hooks are only available in NODE_ENV=test.');
+    await hook(payload);
+};
+
+const creditWalletDirect = async ({ userId, amount, reference = null, sourceType = null, sourceId = null, sourceKey = null, description = '', session, testHooks = {} }) => {
     require('../../shared/security/emergency').assertExecutionAllowed();
     if (!Number.isFinite(amount) || amount <= 0) {
         throw new BusinessRuleError('Credit amount must be greater than zero.', 'INVALID_AMOUNT');
@@ -305,6 +315,8 @@ const creditWalletDirect = async ({ userId, amount, reference = null, descriptio
 
     const oldBal = Number(oldUser.walletBalance) || 0;
 
+    await runTestHook(testHooks.afterWalletMutationBeforeLedger, { userId, amount, reference, sourceType, sourceId, sourceKey });
+
     const transaction = await _createTransactionRecord({
         userId,
         type: TRANSACTION_TYPES.CREDIT,
@@ -312,9 +324,14 @@ const creditWalletDirect = async ({ userId, amount, reference = null, descriptio
         balanceBefore: oldBal,
         balanceAfter: Number((oldBal + amount).toFixed(2)),
         reference,
+        sourceType,
+        sourceId,
+        sourceKey,
         description,
         session,
     });
+
+    await runTestHook(testHooks.afterWalletLedgerCreation, { userId, amount, reference, transaction });
 
     return { transaction };
 };

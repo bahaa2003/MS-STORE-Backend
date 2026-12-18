@@ -15,6 +15,14 @@ const { _sanitize } = require('../modules/audit/audit.service');
 const { guard } = require('../shared/security/privileged');
 const { User } = require('../modules/users/user.model');
 const user = { _id: '507f1f77bcf86cd799439011', role: 'ADMIN', status: 'ACTIVE', sessionVersion: 4, isTwoFactorEnabled: true };
+test('legacy user update checks the current actor before touching the target', async () => {
+    const authorization = require('../shared/security/accountAuthorization');
+    const check = jest.spyOn(authorization, 'authorizeMutation').mockRejectedValue(new Error('denied'));
+    const lookup = jest.spyOn(User, 'findById');
+    await expect(require('../modules/users/user.service').updateUser(user._id, { creditLimit: 10 }, 'actor')).rejects.toThrow('denied');
+    expect(check).toHaveBeenCalledWith('actor', user._id, 'MANAGE_USERS', { creditLimit: 10 });
+    expect(lookup).not.toHaveBeenCalled();
+});
 afterEach(() => { jest.restoreAllMocks(); process.env.FINANCIAL_EMERGENCY_MODE = 'false'; process.env.NODE_ENV = 'test'; });
 test.each(['127.0.0.1','0.0.0.0','10.1.2.3','172.16.0.1','172.31.255.255','192.168.1.1','169.254.169.254','100.64.0.1','192.0.0.1','192.0.2.1','198.18.1.1','198.51.100.1','203.0.113.1','224.0.0.1','240.0.0.1','255.255.255.255','::','::1','::ffff:8.8.8.8','fc00::1','fd00::1','fe80::1','ff02::1','2001:db8::1','2002:0808:0808::1','3fff::1','2001::1','64:ff9b::808:808'])('rejects prohibited address %s', (ip) => expect(policy.publicAddress(ip)).toBe(false));
 test.each(['8.8.8.8','1.1.1.1','2606:4700:4700::1111','2001:4860:4860::8888'])('permits public address %s', (ip) => expect(policy.publicAddress(ip)).toBe(true));

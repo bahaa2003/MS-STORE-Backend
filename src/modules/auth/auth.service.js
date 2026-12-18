@@ -30,6 +30,13 @@ const { User, ROLES, USER_STATUS } = require('../users/user.model');
 const { getHighestPercentageGroup } = require('../groups/group.service');
 const emailService = require('../../services/email.service');
 const {
+    normalizeIncomingReferralCode,
+    resolveReferralOwnerForNewUser,
+    buildReferralAssignment,
+    createUserWithReferralCodeRetry,
+} = require('../referrals/referral.service');
+const {
+    AppError,
     AuthenticationError,
     ConflictError,
     BusinessRuleError,
@@ -106,10 +113,14 @@ const _safeCompareHash = (candidateHash, storedHash) => {
  *  4. verified = false — user must click email link before login is allowed.
  *  5. A verification email is dispatched (fire-and-forget safe).
  */
-const register = async ({ name, email, password, currency, country, phone, username }) => {
+const register = async ({ name, email, password, currency, country, phone, username, referralCode, refCode, ref, inviteCode }) => {
     // ── 1. Prevent duplicate accounts ─────────────────────────────────────────
+    const normalizedReferralCode = normalizeIncomingReferralCode(referralCode, refCode, ref, inviteCode);
     const existing = await User.findOne({ email: email.toLowerCase() });
     if (existing) {
+        if (normalizedReferralCode && existing.referralCode === normalizedReferralCode) {
+            throw new AppError('You cannot use your own invitation code.', 400, 'SELF_REFERRAL_NOT_ALLOWED');
+        }
         throw new ConflictError('email already exists');
     }
 
@@ -122,13 +133,16 @@ const register = async ({ name, email, password, currency, country, phone, usern
 
     // ── 2. Pricing group ──────────────────────────────────────────────────────
     const group = await getHighestPercentageGroup();
+    const referralOwner = normalizedReferralCode
+        ? await resolveReferralOwnerForNewUser(normalizedReferralCode, email)
+        : null;
 
     // ── 3. Verification token ─────────────────────────────────────────────────
     const { rawToken, hashedToken } = _generateVerificationToken();
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);  // +24 h
 
     // ── 4. Create user ────────────────────────────────────────────────────────
-    const user = await User.create({
+    const user = await createUserWithReferralCodeRetry({
         name,
         email,
         password,
@@ -142,6 +156,7 @@ const register = async ({ name, email, password, currency, country, phone, usern
         ...(country ? { country } : {}),
         ...(phone ? { phone } : {}),
         ...(username ? { username } : {}),
+        ...buildReferralAssignment(referralOwner),
     });
 
     // ── 5. Audit (fire-and-forget) ────────────────────────────────────────────

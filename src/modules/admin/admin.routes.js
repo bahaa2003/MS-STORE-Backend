@@ -89,6 +89,11 @@ const { walletLimiter } = require('../../shared/middlewares/rateLimiter');
 const { validateBody, validateQuery, schemas } = require('./admin.validation');
 
 const avatarUpload = createUpload('avatars');
+const referralPayoutReceiptUpload = createUpload('referral-payout-receipts');
+const referralCommissionSvc = require('../referrals/referralCommission.service');
+const referralDashboardSvc = require('../referrals/referralDashboard.service');
+const referralPayoutCtrl = require('../referralPayouts/referralPayout.controller');
+const referralPayoutSvc = require('../referralPayouts/referralPayout.service');
 const targetAppUpload = createUpload('target-apps');
 
 // ── Controllers ───────────────────────────────────────────────────────────────
@@ -113,6 +118,34 @@ const notifValidation = require('../notifications/notification.validation');
 
 const router = Router();
 const adminOnly = authorize('ADMIN');
+const recentAuth = require('../../shared/security/accountAuthorization').recent;
+
+const uploadReferralPayoutReceipt = (req, res, next) => {
+    referralPayoutReceiptUpload.fields([
+        { name: 'receiptImage', maxCount: 1 },
+        { name: 'receipt', maxCount: 1 },
+        { name: 'paymentProof', maxCount: 1 },
+    ])(req, res, (err) => {
+        const { BusinessRuleError } = require('../../shared/errors/AppError');
+        if (!err) return next();
+        if (err.code === 'LIMIT_FILE_SIZE') return next(new BusinessRuleError('Referral payout receipt file is too large.', 'PAYOUT_RECEIPT_INVALID'));
+        if (err.code === 'LIMIT_UNEXPECTED_FILE') return next(new BusinessRuleError('Unexpected referral payout receipt field.', 'PAYOUT_RECEIPT_INVALID'));
+        return next(err);
+    });
+};
+const pickReferralPayoutReceiptFile = (req) => {
+    const files = req.files || {};
+    return files.receiptImage?.[0] || files.receipt?.[0] || files.paymentProof?.[0] || null;
+};
+const validateReferralPayoutPaidBody = (req, res, next) => {
+    validateBody(schemas.markReferralPayoutPaid)(req, res, async (err) => {
+        if (err) {
+            await referralPayoutSvc.cleanupReceiptFile(pickReferralPayoutReceiptFile(req));
+            return next(err);
+        }
+        return next();
+    });
+};
 
 // ─── Auth guard — applied to every route in this router ──────────────────────
 router.use(authenticate);
@@ -262,6 +295,33 @@ router.patch('/users/:id/product-price/:productId', requirePermission('MANAGE_US
         entityType: ENTITY_TYPES.USER, entityId: user._id, metadata: { operation: 'user_product_price', productId: String(product._id), priceOverride: raw } });
     return res.json({ success: true, data: { priceOverride: row.priceOverride } });
 }));
+router.get('/referrals/agents', adminOnly, validateQuery(schemas.listReferralAgentsQuery), catchAsync(async (req, res) => {
+    const result = await referralDashboardSvc.listAdminReferralAgents(req.query);
+    return res.status(200).json({
+        success: true,
+        message: 'Referral agents retrieved.',
+        data: result.agents,
+        pagination: result.pagination,
+        defaultCommissionPercent: result.defaultCommissionPercent,
+        settingKey: result.settingKey,
+    });
+}));
+router.patch('/referrals/agents/:userId/commission', adminOnly, validateBody(schemas.updateReferralCommissionOverride), catchAsync(async (req, res) => {
+    const result = await referralCommissionSvc.setReferralCommissionOverride({
+        userId: req.params.userId,
+        percent: req.body.percent,
+        adminId: req.user._id,
+        auditContext: { actorId: req.user._id, actorRole: 'ADMIN', ipAddress: req.ip, userAgent: req.get('User-Agent') },
+    });
+    sendSuccess(res, result, 'Referral commission override updated.');
+}));
+
+router.get('/referral-payouts', requirePermission('MANAGE_WALLET'), validateQuery(schemas.listReferralPayoutsQuery), referralPayoutCtrl.listAdminPayouts);
+router.get('/referral-payouts/:id', requirePermission('MANAGE_WALLET'), referralPayoutCtrl.getAdminPayout);
+router.patch('/referral-payouts/:id/reject', requirePermission('MANAGE_WALLET'), recentAuth, validateBody(schemas.rejectReferralPayout), referralPayoutCtrl.rejectPayout);
+router.patch('/referral-payouts/:id/pay-wallet', requirePermission('MANAGE_WALLET'), recentAuth, referralPayoutCtrl.payWalletPayout);
+router.patch('/referral-payouts/:id/mark-paid', requirePermission('MANAGE_WALLET'), recentAuth, uploadReferralPayoutReceipt, validateReferralPayoutPaidBody, referralPayoutCtrl.markManualPayoutPaid);
+
 router.post('/users/adjust-debt', adminOnly, walletLimiter, validateBody(schemas.debtAdjustment), walletCtrl.adjustDebt);
 router.get('/users/:id', requirePermission('VIEW_USERS'), usersCtrl.getUserById);
 router.patch('/users/:id', requirePermission('MANAGE_USERS'), validateBody(schemas.updateUser), usersCtrl.updateUser);

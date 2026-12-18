@@ -226,7 +226,13 @@ const createDepositRequest = async ({
  *
  * @returns {Promise<DepositRequest>}
  */
-const approveDeposit = async (depositId, adminId, adminOverrides = {}, auditContext = null) => {
+const runDepositTestHook = async (hook, payload) => {
+    if (!hook) return;
+    if (process.env.NODE_ENV !== 'test') throw new Error('Deposit test hooks are only available in NODE_ENV=test.');
+    await hook(payload);
+};
+
+const approveDeposit = async (depositId, adminId, adminOverrides = {}, auditContext = null, testHooks = {}) => {
     require('../../shared/security/emergency').assertExecutionAllowed();
     const mongoose = require('mongoose');
     const session = await mongoose.startSession();
@@ -264,9 +270,14 @@ const approveDeposit = async (depositId, adminId, adminOverrides = {}, auditCont
             deposit.currency = currency;
             if (adminOverrides.adminNotes) deposit.adminNotes = String(adminOverrides.adminNotes).trim();
             await deposit.save({ session });
+            await runDepositTestHook(testHooks.beforeWalletUpdate, { deposit });
             await creditWalletDirect({ userId: user._id, amount: credit, reference: deposit._id,
-                description: `Deposit #${String(deposit._id).slice(-6)} (${amount} ${currency})`, session });
-            committed = { userId: user._id, walletCreditAmount: credit, walletCurrency, finalAmount: amount, finalCurrency: currency,
+                description: `Deposit #${String(deposit._id).slice(-6)} (${amount} ${currency})`, session, testHooks: testHooks.wallet });
+            await runDepositTestHook(testHooks.afterWalletCreditBeforeCommission, { deposit });
+            const commissionOutcome = await require('../referrals/referralCommission.service').processDepositReferralCommission({
+                deposit, sourceAmount: amount, sourceCurrency: currency, sourceCompletedAt: deposit.reviewedAt, session, testHooks: testHooks.commission,
+            });
+            committed = { referralCommissionOutcome: commissionOutcome?.outcome ?? null, referralCommissionId: commissionOutcome?.commission?._id?.toString() ?? null, userId: user._id, walletCreditAmount: credit, walletCurrency, finalAmount: amount, finalCurrency: currency,
                 appliedFromRate, appliedToRate, originalRequestedAmount, originalCurrency, adminOverrideApplied: Boolean(adminOverrides.amount || adminOverrides.currency), reviewedBy: adminId };
             await require('../../shared/security/securityEvent').write('DEPOSIT_APPROVED', 'SUCCESS', { ...committed, depositId }, session);
             require('../../shared/security/emergency').assertExecutionAllowed();

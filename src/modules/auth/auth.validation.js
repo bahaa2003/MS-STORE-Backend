@@ -39,6 +39,12 @@ const registerValidation = [
         .optional()
         .trim()
         .isLength({ max: 100 }),
+
+    body(['referralCode', 'refCode', 'ref', 'inviteCode'])
+        .optional({ checkFalsy: true })
+        .trim()
+        .isLength({ min: 6, max: 32 }).withMessage('Invitation code must be between 6 and 32 characters')
+        .matches(/^[A-Za-z0-9]+$/).withMessage('Invitation code must contain letters and numbers only'),
 ];
 
 const loginValidation = [

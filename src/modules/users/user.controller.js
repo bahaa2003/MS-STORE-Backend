@@ -43,7 +43,7 @@ const getUser = catchAsync(async (req, res) => {
 
 const updateUser = catchAsync(async (req, res) => {
     const { name, groupId, creditLimit } = req.body;
-    const user = await userService.updateUser(req.params.id, { name, groupId, creditLimit });
+    const user = await userService.updateUser(req.params.id, { name, groupId, creditLimit }, req.user._id);
     sendSuccess(res, user, 'User updated successfully.');
 });
 

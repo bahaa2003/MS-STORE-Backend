@@ -32,8 +32,7 @@ const startServer = async () => {
             console.log('');
         });
 
-        // Safe mode overrides legacy defaults. When unset, current production
-        // behavior is preserved: both jobs and WhatsApp auto-initialize.
+        // Safe mode disables jobs. WhatsApp initialization is separately opt-in.
         if (config.safeLocalProductionMode) {
             console.warn('[Startup] SAFE_LOCAL_PRODUCTION_MODE=true: background jobs are disabled.');
         } else {
