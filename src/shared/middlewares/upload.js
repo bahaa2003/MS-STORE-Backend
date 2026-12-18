@@ -23,6 +23,7 @@ const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 const { BusinessRuleError } = require('../errors/AppError');
+const { optimizeUploadedImage } = require('../utils/imageOptimizer');
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -49,6 +50,16 @@ const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bm
 const DEPOSIT_MIME_TYPES = new Set([...IMAGE_MIME_TYPES, 'application/pdf']);
 const DEPOSIT_EXTENSIONS = new Set([...IMAGE_EXTENSIONS, '.pdf']);
 
+/**
+ * Public catalogue/avatar images are re-encoded to WebP (+ responsive variants).
+ * Private evidence categories (deposits, targets) are NEVER rewritten.
+ */
+const OPTIMIZED_CATEGORIES = new Set(['avatars', 'products', 'categories', 'payments', 'target-apps']);
+const optimizePublicImage = async (category, file, info) => {
+    if (!OPTIMIZED_CATEGORIES.has(category)) return info;
+    const result = await optimizeUploadedImage({ ...info, originalname: file.originalname }, category);
+    return result ? { ...info, filename: result.filename, path: result.path, size: result.size, mimetype: result.mimetype } : info;
+};
 // ── Factory ───────────────────────────────────────────────────────────────────
 
 /**
@@ -102,7 +113,7 @@ const createUpload = (category) => {
     const checkedStorage = {
         _handleFile: (req, file, cb) => storage._handleFile(req, file, (error, info) => {
             if (error) return cb(error);
-            require('../security/uploadContent').validateUploadContent({ ...file, ...info }).then(() => cb(null, info), (validationError) => {
+            require('../security/uploadContent').validateUploadContent({ ...file, ...info }).then(() => optimizePublicImage(category, file, info)).then((finalInfo) => cb(null, finalInfo), (validationError) => {
                 storage._removeFile(req, info, (cleanupError) => cb(cleanupError || validationError));
             });
         }),

@@ -6,6 +6,7 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const morgan = require('morgan');
+const compression = require('compression');
 
 const config = require('./config/config');
 const globalErrorHandler = require('./shared/errors/errorHandler');
@@ -46,6 +47,18 @@ app.use(helmet({
     crossOriginResourcePolicy: { policy: 'cross-origin' },
     crossOriginEmbedderPolicy: false,
 }));
+// ── Compression ───────────────────────────────────────────────────────────────
+// gzip/deflate for text responses. Authentication endpoints are excluded so no
+// credential-bearing body is ever compressed (BREACH-style hardening); images
+// and other already-compressed types are skipped by the default filter.
+app.use(compression({
+    threshold: 1024,
+    filter: (req, res) => {
+        if (/^\/(?:api\/auth|api\/me\/security|client\/api)(?:\/|$)/.test(req.path)) return false;
+        return compression.filter(req, res);
+    },
+}));
+
 // ── CORS ──────────────────────────────────────────────────────────────────────
 const getAllowedOrigins = () => {
     if (config.env === 'production') {
@@ -107,8 +120,17 @@ for (const category of ['deposits', 'targets']) app.use(`/uploads/${category}`,
     express.static(path.join(__dirname, '..', 'uploads', category), uploadStaticOptions));
 // Separate public roots prevent normalized/encoded path aliases from reaching
 // private receipts through an unguarded catch-all static mount.
-for (const category of ['avatars', 'products', 'categories', 'payments', 'target-apps']) app.use(`/uploads/${category}`,
-    express.static(path.join(__dirname, '..', 'uploads', category), uploadStaticOptions));
+// Catalogue images get unique, never-reused names (timestamp + random), so they
+// are safe to cache for a year. Avatars are personal, so they are cached by the
+// user's own browser only ('private'): a shared CDN/proxy must never keep them.
+const publicAssetOptions = { ...uploadStaticOptions, maxAge: '365d', immutable: true };
+const avatarOptions = { setHeaders: (res, file) => {
+    uploadStaticOptions.setHeaders(res, file);
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+} };
+app.use('/uploads/avatars', express.static(path.join(__dirname, '..', 'uploads', 'avatars'), avatarOptions));
+for (const category of ['products', 'categories', 'payments', 'target-apps']) app.use(`/uploads/${category}`,
+    express.static(path.join(__dirname, '..', 'uploads', category), publicAssetOptions));
 
 // ── Passport (OAuth strategies) ───────────────────────────────────────────────
 // Only initialize when Google credentials are configured.
@@ -130,6 +152,13 @@ app.get('/health', (req, res) => {
 
 // ── API Routes ────────────────────────────────────────────────────────────────
 const API_PREFIX = '/api';
+
+// API responses are per-user or volatile: never let a shared cache keep them.
+// A route that sets its own Cache-Control keeps it (this only fills the gap).
+app.use(API_PREFIX, (req, res, next) => {
+    if (!res.getHeader('Cache-Control')) res.setHeader('Cache-Control', 'private, no-store');
+    next();
+});
 
 // Apply general rate limiter to all API routes (500 req / 15 min per IP)
 // Compatibility routes need their own numeric rate-limit contract. Exclude
