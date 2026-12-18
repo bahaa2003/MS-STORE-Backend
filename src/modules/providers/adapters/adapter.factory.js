@@ -35,6 +35,7 @@ const { TorosfonAdapter } = require('./toros.adapter');
 const { AlkasrVipAdapter } = require('./alkasr.adapter');
 const { XenaRechargeAdapter } = require('./xena.adapter');
 const { CoinRechargeAdapter } = require('./coinRecharge.adapter');
+const { IbraAdapter } = require('./ibra.adapter');
 const { CanonicalB2BAdapter } = require('./canonicalB2B.adapter');
 const { BrandOneCardAdapter } = require('./brandOneCard.adapter');
 const { AppError } = require('../../../shared/errors/AppError');
@@ -99,6 +100,11 @@ const registry = new Map([
     ['goldenx-coin', AlkasrVipAdapter], // slug
     ['goldenx coin', AlkasrVipAdapter], // name
     ['goldenxcoin', AlkasrVipAdapter],  // compact
+
+    // ── Ibra Store (own B2B API: api-token, order_uuid idempotency) ─────────
+    ['ibra-store', IbraAdapter],
+    ['ibrastore', IbraAdapter],
+    ['ibra', IbraAdapter],
 
     // ── Default test / dev adapter ────────────────────────────────────────────
     ['xena-recharge', XenaRechargeAdapter],
