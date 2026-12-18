@@ -273,6 +273,7 @@ app.get(`${API_PREFIX}/public/catalog`, async (req, res) => {
 });
 
 // ── Admin Routes ──────────────────────────────────────────────────────────────
+app.use(`${API_PREFIX}/admin/product-recovery`, require('./modules/admin/productRecovery.routes'));
 app.use(`${API_PREFIX}/admin`, adminRoutes);
 app.use(`${API_PREFIX}/admin`, adminCatalogRoutes);
 app.use(`${API_PREFIX}/admin/whatsapp`, whatsappRoutes);
