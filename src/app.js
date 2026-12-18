@@ -17,6 +17,8 @@ const { apiLimiter, compatApiLimiter } = require('./shared/middlewares/rateLimit
 const authRoutes = require('./modules/auth/auth.routes');
 const maintenanceRoutes = require('./modules/maintenance/maintenance.routes');
 const maintenanceGate = require('./shared/middlewares/maintenanceGate');
+const publicThemeRoutes = require('./modules/theme/theme.routes');
+const adminThemeRoutes = require('./modules/theme/platform.routes');
 const userRoutes = require('./modules/users/user.routes');
 const groupRoutes = require('./modules/groups/group.routes');
 const productRoutes = require('./modules/products/product.routes');
@@ -132,7 +134,7 @@ const avatarOptions = { setHeaders: (res, file) => {
     res.setHeader('Cache-Control', 'private, max-age=86400');
 } };
 app.use('/uploads/avatars', express.static(path.join(__dirname, '..', 'uploads', 'avatars'), avatarOptions));
-for (const category of ['products', 'categories', 'payments', 'target-apps']) app.use(`/uploads/${category}`,
+for (const category of ['products', 'categories', 'payments', 'target-apps', 'themes']) app.use(`/uploads/${category}`,
     express.static(path.join(__dirname, '..', 'uploads', category), publicAssetOptions));
 
 // ── Passport (OAuth strategies) ───────────────────────────────────────────────
@@ -174,6 +176,7 @@ app.use('/client/api', compatApiLimiter, maintenanceGate, clientCompatRoutes);
 
 // Keep the status endpoint reachable so administrators can always switch maintenance off.
 app.use(`${API_PREFIX}/maintenance`, maintenanceRoutes);
+app.use(`${API_PREFIX}/theme`, publicThemeRoutes);
 app.use(API_PREFIX, maintenanceGate);
 
 app.use(`${API_PREFIX}/auth`, authRoutes);
@@ -273,6 +276,7 @@ app.get(`${API_PREFIX}/public/catalog`, async (req, res) => {
 });
 
 // ── Admin Routes ──────────────────────────────────────────────────────────────
+app.use(`${API_PREFIX}/admin/theme`, adminThemeRoutes);
 app.use(`${API_PREFIX}/admin/product-recovery`, require('./modules/admin/productRecovery.routes'));
 app.use(`${API_PREFIX}/admin`, adminRoutes);
 app.use(`${API_PREFIX}/admin`, adminCatalogRoutes);

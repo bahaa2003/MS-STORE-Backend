@@ -15,6 +15,9 @@ const rules = [
     ['POST', `/api/admin/orders/${id}/(retry|refund|sync-status|complete)`],
     ['PATCH', `/api/admin/orders/${id}/status`],
 
+    ['POST', '/api/admin/theme/(draft|draft/reset|preview/validate|restore-draft|media/upload)'],
+    ['GET', '/api/admin/theme/.+'],
+
     ['POST', '/api/admin/categories'],
     ['PATCH', `/api/admin/categories/${id}(/toggle)?`],
     ['DELETE', `/api/admin/categories/${id}`],
