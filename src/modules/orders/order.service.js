@@ -575,6 +575,8 @@ const _attemptCreateOrder = async (
         // ── 1. Load & Validate Product ─────────────────────────────────────────
         const product = await Product.findById(productId).session(session);
         if (!product) throw new NotFoundError('Product');
+        const { isHidden } = require('../users/userProductVisibility.service');
+        if (await isHidden(userId, product._id, session)) throw new NotFoundError('Product');
         if (!product.isActive) {
             throw new BusinessRuleError('This product is currently unavailable.', 'PRODUCT_INACTIVE');
         }
@@ -737,7 +739,7 @@ const _attemptCreateOrder = async (
         }
 
         // ── 3. Pricing Engine (USD) ────────────────────────────────────────────
-        const pricing = await calculateUserPrice(userId, product.basePrice, session);
+        const pricing = await calculateUserPrice(userId, product.basePrice, session, product._id, product);
         const usdTotalPrice = multiply(pricing.finalPrice, String(qty));
 
         // ── 3a. Profit Calculation (USD) ────────────────────────────────────────

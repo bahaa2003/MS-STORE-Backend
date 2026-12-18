@@ -1,4 +1,5 @@
 'use strict';
+const { NotFoundError } = require('../../shared/errors/AppError');
 
 const productService = require('./product.service');
 const { sendSuccess, sendCreated, sendPaginated } = require('../../shared/utils/apiResponse');
@@ -62,19 +63,34 @@ const listProducts = catchAsync(async (req, res) => {
     const page = parseInt(req.query.page, 10) || 1;
     const limit = Math.min(parseInt(req.query.limit, 10) || 500, 500);
 
-    const { products, pagination } = await productService.listProducts({ activeOnly, page, limit });
+    const visibility = require('../users/userProductVisibility.service');
+    const excludeProductIds = activeOnly ? await visibility.hiddenProductIds(req.user._id) : [];
+    const { products, pagination } = await productService.listProducts({ activeOnly, page, limit, excludeProductIds });
+    let groupPercentage = 0;
 
     // Apply group markup for non-admin users
     if (activeOnly && req.user.groupId) {
         const Group = require('../groups/group.model');
         const group = await Group.findById(req.user.groupId);
         const markup = Number(group?.percentage || 0);
+        groupPercentage = markup;
 
         if (markup > 0) {
             const { computeMarkup } = require('../../shared/utils/decimalPrecision');
             for (const product of products) {
                 const base = String(product.finalPrice || product.basePrice || '0');
                 product.finalPrice = computeMarkup(base, 'percentage', markup);
+            }
+        }
+    }
+
+    if (activeOnly) {
+        const overrides = await visibility.getOverrides(req.user._id);
+        for (const product of products) {
+            const price = overrides.get(String(product._id))?.priceOverride;
+            if (price != null) {
+                const resolved = require('../users/userProductPriceFloor').resolveCustomPrice(product, price, groupPercentage);
+                if (!resolved.error && resolved.price) product.finalPrice = resolved.price;
             }
         }
     }
@@ -89,6 +105,7 @@ const listProducts = catchAsync(async (req, res) => {
 const getProduct = catchAsync(async (req, res) => {
     const isAdmin = req.user?.role === 'ADMIN';
     const product = await productService.getProductById(req.params.id, { activeOnly: !isAdmin });
+    if (!isAdmin && await require('../users/userProductVisibility.service').isHidden(req.user._id, product._id)) throw new NotFoundError('Product');
     const responseProduct = isAdmin ? product : sanitizeProductForCustomer(product);
     sendSuccess(res, responseProduct);
 });

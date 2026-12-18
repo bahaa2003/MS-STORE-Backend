@@ -237,7 +237,10 @@ const getProducts = catchAsync(async (req, res) => {
     const { usdToLocal } = require('../../shared/utils/currencyMath');
     const { calculateFinalPrice } = require('../orders/pricing.service');
 
+    const visibility = require('../users/userProductVisibility.service');
+    const hidden = await visibility.hiddenProductIds(req.user._id);
     const filter = { isActive: true, deletedAt: null };
+    if (hidden.length) filter._id = { $nin: hidden };
     if (req.query.search) {
         filter.$or = [
             { name: { $regex: require('../../shared/utils/literalSearch')(req.query.search), $options: 'i' } },
@@ -269,8 +272,10 @@ const getProducts = catchAsync(async (req, res) => {
     const rate = await getConversionRate(userCurrency);
 
     // ── 3. Apply pipeline: Base → Markup → Currency ───────────────────────────
+    const overrides = await visibility.getOverrides(req.user._id);
     const converted = products.map((p) => {
-        const markedUpUSD = calculateFinalPrice(p.basePrice, markupPercentage);
+        const customPrice = require('../users/userProductPriceFloor').resolveCustomPrice(p, overrides.get(String(p._id))?.priceOverride, markupPercentage);
+        const markedUpUSD = (!customPrice.error && customPrice.price) || calculateFinalPrice(p.basePrice, markupPercentage);
         return {
             ...require('../../shared/utils/customerProduct')(p, markedUpUSD),
             markedUpPriceUSD: markedUpUSD,
@@ -298,6 +303,8 @@ const getProduct = catchAsync(async (req, res) => {
         .lean();
 
     if (!product) throw new NotFoundError('Product');
+    const { isHidden, getOverride } = require('../users/userProductVisibility.service');
+    if (await isHidden(req.user._id, product._id)) throw new NotFoundError('Product');
 
     // ── 1. Group markup ───────────────────────────────────────────────────────
     let markupPercentage = 0;
@@ -311,7 +318,9 @@ const getProduct = catchAsync(async (req, res) => {
     const rate = await getConversionRate(userCurrency);
 
     // ── 3. Pipeline: Base → Markup → Currency ─────────────────────────────────
-    const markedUpUSD = calculateFinalPrice(product.basePrice, markupPercentage);
+    const override = await getOverride(req.user._id, product._id);
+    const customPrice = require('../users/userProductPriceFloor').resolveCustomPrice(product, override?.priceOverride, markupPercentage);
+    const markedUpUSD = (!customPrice.error && customPrice.price) || calculateFinalPrice(product.basePrice, markupPercentage);
 
     sendSuccess(res, sanitizeProductForCustomer({
         ...require('../../shared/utils/customerProduct')(product, markedUpUSD),
@@ -323,6 +332,7 @@ const getProduct = catchAsync(async (req, res) => {
 
 const verifyProductTarget = catchAsync(async (req, res) => {
     const { Product } = require('../products/product.model');
+    if (await require('../users/userProductVisibility.service').isHidden(req.user._id, req.params.id)) throw new NotFoundError('Product');
     const product = await Product.findOne({ _id: req.params.id, isActive: true, deletedAt: null })
         .populate('provider', 'name slug isActive xenaConfig apiToken apiKey baseUrl')
         .populate('providerProduct', 'externalProductId')
