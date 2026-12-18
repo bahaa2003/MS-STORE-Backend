@@ -119,6 +119,13 @@ const TARGET_ORDER_ACTIONS = Object.freeze({
     REJECTED: 'TARGET_ORDER_REJECTED',
 });
 
+/** Sub-agent / reseller approval workflow actions. */
+const SUB_AGENT_REQUEST_ACTIONS = Object.freeze({
+    CREATED: 'SUB_AGENT_REQUEST_CREATED',
+    APPROVED: 'SUB_AGENT_REQUEST_APPROVED',
+    REJECTED: 'SUB_AGENT_REQUEST_REJECTED',
+});
+
 /** Referral payout lifecycle actions. */
 const REFERRAL_PAYOUT_ACTIONS = Object.freeze({
     CREATED: 'REFERRAL_PAYOUT_CREATED',
@@ -144,6 +151,7 @@ const ALL_ACTIONS = Object.freeze([
     ...Object.values(CATEGORY_ACTIONS),
     ...Object.values(TARGET_ORDER_ACTIONS),
     ...Object.values(REFERRAL_PAYOUT_ACTIONS),
+    ...Object.values(SUB_AGENT_REQUEST_ACTIONS),
 ]);
 
 /** Entity types that can be the subject of an audit event. */
@@ -160,6 +168,7 @@ const ENTITY_TYPES = Object.freeze({
     SYSTEM: 'SYSTEM',
     TARGET_ORDER: 'TARGET_ORDER',
     REFERRAL_PAYOUT: 'REFERRAL_PAYOUT',
+    SUB_AGENT_REQUEST: 'SUB_AGENT_REQUEST',
 });
 
 /** Actor roles recorded in each audit log. */
@@ -183,6 +192,7 @@ module.exports = {
     CATEGORY_ACTIONS,
     TARGET_ORDER_ACTIONS,
     REFERRAL_PAYOUT_ACTIONS,
+    SUB_AGENT_REQUEST_ACTIONS,
     ALL_ACTIONS,
     ENTITY_TYPES,
     ACTOR_ROLES,

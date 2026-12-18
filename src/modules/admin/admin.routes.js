@@ -94,6 +94,7 @@ const referralCommissionSvc = require('../referrals/referralCommission.service')
 const referralDashboardSvc = require('../referrals/referralDashboard.service');
 const referralPayoutCtrl = require('../referralPayouts/referralPayout.controller');
 const referralPayoutSvc = require('../referralPayouts/referralPayout.service');
+const subAgentRequestCtrl = require('../subAgentRequests/subAgentRequest.controller');
 const targetAppUpload = createUpload('target-apps');
 
 // ── Controllers ───────────────────────────────────────────────────────────────
@@ -315,6 +316,10 @@ router.patch('/referrals/agents/:userId/commission', adminOnly, validateBody(sch
     });
     sendSuccess(res, result, 'Referral commission override updated.');
 }));
+
+router.get('/sub-agent-requests', requirePermission('MANAGE_USERS'), validateQuery(schemas.listSubAgentRequestsQuery), subAgentRequestCtrl.listAdminRequests);
+router.patch('/sub-agent-requests/:id/approve', requirePermission('MANAGE_USERS'), recentAuth, validateBody(schemas.approveSubAgentRequest), subAgentRequestCtrl.approveRequest);
+router.patch('/sub-agent-requests/:id/reject', requirePermission('MANAGE_USERS'), recentAuth, validateBody(schemas.rejectSubAgentRequest), subAgentRequestCtrl.rejectRequest);
 
 router.get('/referral-payouts', requirePermission('MANAGE_WALLET'), validateQuery(schemas.listReferralPayoutsQuery), referralPayoutCtrl.listAdminPayouts);
 router.get('/referral-payouts/:id', requirePermission('MANAGE_WALLET'), referralPayoutCtrl.getAdminPayout);

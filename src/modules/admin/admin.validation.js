@@ -150,6 +150,26 @@ const listReferralPayoutsQuerySchema = Joi.object({
     to: Joi.date().iso().min(Joi.ref('from')),
 });
 
+const listSubAgentRequestsQuerySchema = Joi.object({
+    ...pagination,
+    status: Joi.string().trim().uppercase().valid('PENDING', 'APPROVED', 'REJECTED'),
+    search: Joi.string().trim().max(128).allow('', null),
+    from: Joi.date().iso(),
+    to: Joi.date().iso().min(Joi.ref('from')),
+});
+
+const approveSubAgentRequestSchema = Joi.object({
+    groupId: objectId().required().messages({ 'any.required': 'groupId is required' }),
+});
+
+const rejectSubAgentRequestSchema = Joi.object({
+    reason: Joi.string().trim().min(1).max(500),
+    rejectionReason: Joi.string().trim().min(1).max(500),
+    adminNotes: Joi.string().trim().min(1).max(500),
+}).or('reason', 'rejectionReason', 'adminNotes').messages({
+    'object.missing': 'A rejection reason is required',
+});
+
 const rejectReferralPayoutSchema = Joi.object({
     reason: Joi.string().trim().min(1).max(500),
     rejectionReason: Joi.string().trim().min(1).max(500),
@@ -398,6 +418,9 @@ module.exports = {
         listReferralAgentsQuery: listReferralAgentsQuerySchema,
         listReferralPayoutsQuery: listReferralPayoutsQuerySchema,
         rejectReferralPayout: rejectReferralPayoutSchema,
+        listSubAgentRequestsQuery: listSubAgentRequestsQuerySchema,
+        approveSubAgentRequest: approveSubAgentRequestSchema,
+        rejectSubAgentRequest: rejectSubAgentRequestSchema,
         markReferralPayoutPaid: markReferralPayoutPaidSchema,
         updateCreditLimit: updateCreditLimitSchema,
         resetUserPassword: resetUserPasswordSchema,

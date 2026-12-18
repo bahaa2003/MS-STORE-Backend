@@ -33,6 +33,11 @@ const USER_STATUS = Object.freeze({
     REJECTED: 'REJECTED',
 });
 
+const RESELLER_STATUS = Object.freeze({
+    NONE: 'NONE',
+    APPROVED: 'APPROVED',
+});
+
 const userSchema = new mongoose.Schema(
     {
         name: {
@@ -232,6 +237,18 @@ const userSchema = new mongoose.Schema(
         },
 
         // ── Referral program (ported from KM) ───────────────────────────────
+        resellerStatus: {
+            type: String,
+            enum: {
+                values: Object.values(RESELLER_STATUS),
+                message: 'resellerStatus must be NONE or APPROVED',
+            },
+            default: RESELLER_STATUS.NONE,
+            index: true,
+        },
+        resellerApprovedAt: { type: Date, default: null },
+        subAgentRequestPending: { type: Boolean, default: false, select: false },
+
         referralEnabled: { type: Boolean, default: false },
 
         referralCode: {
@@ -482,5 +499,5 @@ userSchema.methods.toSafeObject = function () {
 
 const User = mongoose.model('User', userSchema);
 
-module.exports = { User, ROLES, USER_STATUS };
+module.exports = { User, ROLES, USER_STATUS, RESELLER_STATUS };
 module.exports.User = User; // CommonJS default export convenience

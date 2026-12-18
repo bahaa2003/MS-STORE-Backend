@@ -118,7 +118,7 @@ const uploadStaticOptions = { setHeaders: (res, file) => {
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     if (/\.(svg|pdf)$/i.test(file)) res.setHeader('Content-Disposition', 'attachment');
 } };
-for (const category of ['deposits', 'targets', 'referral-payout-receipts']) app.use(`/uploads/${category}`,
+for (const category of ['deposits', 'targets', 'referral-payout-receipts', 'sub-agent-proofs']) app.use(`/uploads/${category}`,
     require('./shared/middlewares/authenticate'), require('./shared/security/privateUploads')(category),
     express.static(path.join(__dirname, '..', 'uploads', category), uploadStaticOptions));
 // Separate public roots prevent normalized/encoded path aliases from reaching

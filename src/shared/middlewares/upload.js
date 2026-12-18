@@ -69,7 +69,7 @@ const optimizePublicImage = async (category, file, info) => {
  * @returns {multer.Multer} A multer instance ready to use as middleware
  */
 const createUpload = (category) => {
-    if (!['avatars', 'products', 'categories', 'payments', 'deposits', 'targets', 'target-apps', 'referral-payout-receipts'].includes(category)) throw new Error('Invalid upload category.');
+    if (!['avatars', 'products', 'categories', 'payments', 'deposits', 'targets', 'target-apps', 'referral-payout-receipts', 'sub-agent-proofs'].includes(category)) throw new Error('Invalid upload category.');
     const uploadDir = path.join(UPLOADS_ROOT, category);
 
     // Ensure directory exists

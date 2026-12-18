@@ -41,6 +41,9 @@ const referralPayoutController = require('../referralPayouts/referralPayout.cont
 const referralPayoutService = require('../referralPayouts/referralPayout.service');
 
 const depositUpload = createUpload('deposits');
+const subAgentProofUpload = createUpload('sub-agent-proofs');
+const subAgentRequestController = require('../subAgentRequests/subAgentRequest.controller');
+const { BusinessRuleError } = require('../../shared/errors/AppError');
 
 const router = Router();
 
@@ -234,6 +237,26 @@ router.get(
     [param('id').isMongoId().withMessage('Invalid payout ID')],
     validate,
     catchAsync(referralPayoutController.getMyPayout)
+);
+
+// ─── Sub-agent requests ───────────────────────────────────────────────────────
+
+const uploadSubAgentProof = (req, res, next) => {
+    subAgentProofUpload.single('proofImage')(req, res, (err) => {
+        if (!err) return next();
+        if (err.code === 'LIMIT_FILE_SIZE') return next(new BusinessRuleError('Sub-agent proof file is too large.', 'SUB_AGENT_PROOF_INVALID'));
+        if (err.code === 'LIMIT_UNEXPECTED_FILE') return next(new BusinessRuleError('Unexpected sub-agent proof field.', 'SUB_AGENT_PROOF_INVALID'));
+        return next(err);
+    });
+};
+
+router.post('/sub-agent-requests', uploadSubAgentProof, subAgentRequestController.createMyRequest);
+router.get('/sub-agent-requests/current', subAgentRequestController.getMyCurrentRequest);
+router.get(
+    '/sub-agent-requests',
+    [query('page').optional().isInt({ min: 1 }), query('limit').optional().isInt({ min: 1, max: 100 })],
+    validate,
+    subAgentRequestController.listMyRequests
 );
 
 module.exports = router;

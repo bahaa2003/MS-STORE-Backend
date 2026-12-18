@@ -7,6 +7,7 @@ module.exports = (kind) => async (req, res, next) => {
         const config = {
             deposits: [() => require('../../modules/deposits/deposit.model').DepositRequest, 'receiptImage', 'MANAGE_DEPOSITS'],
             targets: [() => require('../../modules/targets/target.model').TargetOrder, 'screenshotProof', 'MANAGE_TARGETS'],
+            'sub-agent-proofs': [() => require('../../modules/subAgentRequests/subAgentRequest.model').SubAgentRequest, 'proofPath', 'MANAGE_USERS'],
             'referral-payout-receipts': [() => require('../../modules/referralPayouts/referralPayout.model').ReferralPayout, 'paymentProofPath', 'MANAGE_WALLET'],
         }[kind];
         if (!config) throw new NotFoundError('File');
